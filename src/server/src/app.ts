@@ -9,7 +9,7 @@ import { AzureServices, userPrincipalNameSchema } from "./azure.js";
 import { AuthService, csrfProtection, csrfValue, EncryptedSqlSessionStore } from "./auth.js";
 import { configured, isProduction, type AppConfig } from "./config.js";
 import { Database } from "./db.js";
-import { allPermissions, assertCapacityNamespace, assertMove, assertNotManagementResource, effectivePermissions, Permission, sameId, tenantMembership, type NavigationNode, type User } from "./domain.js";
+import { allPermissions, assertMove, assertNotManagementResource, effectivePermissions, Permission, sameId, tenantMembership, type NavigationNode, type User } from "./domain.js";
 import { AppError, requireCondition } from "./errors.js";
 import { FabricService, type Workspace } from "./fabric.js";
 import { Repository } from "./repository.js";
@@ -90,9 +90,14 @@ export async function createApp(config: AppConfig) {
   app.get("/api/session", wrap(async (req, res) => {
     req.session.csrf ??= csrfValue();
     const identity = req.session.identity;
+    const bootstrapComplete = readyConfig ? await repo.bootstrapComplete() : false;
     res.json({
       configured: readyConfig, csrf: req.session.csrf, resourceNamePrefix: config.ResourceNamePrefix,
-      bootstrapComplete: readyConfig ? await repo.bootstrapComplete() : false,
+      bootstrapComplete,
+      analyticsSetup: readyConfig && !bootstrapComplete && config.ManagementWorkspaceId &&
+        config.AnalyticsReaderGroupId && config.AnalyticsReaderGroupName ? {
+          managementWorkspaceId: config.ManagementWorkspaceId, readerGroupName: config.AnalyticsReaderGroupName,
+        } : null,
       canBootstrap: Boolean(identity && sameId(identity.objectId, config.BootstrapObjectId) && sameId(identity.directoryId, config.DirectoryTenantId)),
       identity: identity ? { name: identity.name, username: identity.username } : null,
       user: identity ? (await repo.user(identity) ?? null) : null,
@@ -117,7 +122,7 @@ export async function createApp(config: AppConfig) {
     await repo.bootstrap(identity);
     res.status(201).json({ complete: true });
   }));
-  app.use("/api", (req, res, next) => { void Promise.resolve((async () => {
+  app.use("/api", (req, _res, next) => { void Promise.resolve((async () => {
     requireCondition(req.session.identity, 401, "SignInRequired", "Sign in first.");
     const user = await repo.user(req.session.identity);
     requireCondition(user, 403, "NotRegistered", "An administrator must register your application account.");
@@ -263,7 +268,7 @@ export async function createApp(config: AppConfig) {
   }));
   app.get("/api/admin/tenants", wrap(async (req, res) => { platform(req); res.json(await repo.tenants()); }));
   app.use("/api/admin/tenants/:id", (req, _res, next) => {
-    if (["GET", "HEAD"].includes(req.method) || req.path === "/setup" || !uuid.safeParse(req.params.id).success) return next();
+    if (["GET", "HEAD"].includes(req.method) || ["/setup", "/demo"].includes(req.path) || !uuid.safeParse(req.params.id).success) return next();
     try { platform(req); } catch (error) { next(error); return; }
     void db.query("SELECT Id FROM app.ProvisioningOperations WHERE TenantId=@id AND Status='Running'", { id: req.params.id as string })
       .then(rows => { requireCondition(!rows.length, 409, "SetupInProgress", "Wait for tenant setup to finish before changing infrastructure or administrator appointments."); next(); })
@@ -304,6 +309,12 @@ export async function createApp(config: AppConfig) {
     platform(req);
     res.status(202).json(await provisioner.start(setupSchema.parse(req.body), getUser(req),
       req.session.identity!.username, await auth.operatorToken(req), idParam(req)));
+  }));
+  app.post("/api/admin/tenants/:id/demo", wrap(async (req, res) => {
+    platform(req);
+    const input = z.object({ requestId: uuid, confirmWorkspaceId: uuid, confirmDemoData: z.literal(true) }).strict().parse(req.body);
+    res.status(202).json(await provisioner.addDemoPackage(idParam(req), getUser(req), await auth.operatorToken(req),
+      input.requestId, input.confirmWorkspaceId));
   }));
   app.get("/api/admin/operations/:id", wrap(async (req, res) => {
     platform(req); res.json(provisioner.view(await provisioner.operation(idParam(req))));
@@ -378,48 +389,10 @@ export async function createApp(config: AppConfig) {
     res.status(202).json(await provisioner.start(setupSchema.parse(req.body), getUser(req),
       req.session.identity!.username, await auth.operatorToken(req)));
   }));
-  app.post("/api/admin/tenants/:id/workspace", wrap(async (req, res) => {
-    platform(req);
-    const tenant = await repo.tenant(idParam(req));
-    requireCondition(!tenant.WorkspaceId, 409, "AlreadyConfigured", "This tenant already has a workspace.");
-    const workspace = await fabric.operator<Workspace>(await auth.operatorToken(req), "/groups?workspaceV2=true", "POST", { name: tenant.Name });
-    await db.query(`UPDATE app.Tenants SET WorkspaceId=@workspaceId WHERE Id=@id AND WorkspaceId IS NULL;
-      IF @@ROWCOUNT<>1 THROW 51000,'Tenant workspace changed concurrently',1;`, { workspaceId: workspace.id, id: tenant.Id });
-    await repo.audit(getUser(req), "CreatePendingTenantWorkspace", workspace.id, "Succeeded", tenant.Id);
-    res.status(201).json(await repo.tenant(tenant.Id));
-  }));
-  app.post("/api/admin/tenants/:id/identity", wrap(async (req, res) => {
-    platform(req); const id = idParam(req);
-    await fabric.provisionIdentity(id);
-    await repo.audit(getUser(req), "ProvisionIdentity", id, "Succeeded", id);
-    res.json(await repo.tenant(id));
-  }));
-  app.post("/api/admin/tenants/:id/access", wrap(async (req, res) => {
-    platform(req); const tenant = await repo.tenant(idParam(req));
-    assertNotManagementResource(tenant.WorkspaceId, config.ManagementWorkspaceId, config.AgentWorkspaceId);
-    requireCondition(tenant.WorkspaceId && tenant.EmbeddingObjectId, 409, "MissingConfiguration", "Create the workspace and embedding identity first.");
-    await fabric.operator(await auth.operatorToken(req), `/groups/${tenant.WorkspaceId}/users`, "POST",
-      { identifier: tenant.EmbeddingObjectId, groupUserAccessRight: "Admin", principalType: "App" });
-    await repo.audit(getUser(req), "GrantEmbeddingAccess", tenant.Id, "Succeeded", tenant.Id);
-    res.json(await fabric.readiness(tenant.Id, await auth.operatorToken(req)));
-  }));
   app.get("/api/admin/capacities/assignable", wrap(async (req, res) => {
     platform(req);
     const result = await fabric.operator<{ value: { id: string }[] }>(await auth.operatorToken(req), "/capacities");
     res.json({ ...result, value: result.value.filter(c => !sameId(c.id, config.ManagementCapacityId)) });
-  }));
-  app.post("/api/admin/tenants/:id/capacity", wrap(async (req, res) => {
-    platform(req); const tenant = await repo.tenant(idParam(req));
-    const { capacityId } = z.object({ capacityId: uuid }).strict().parse(req.body);
-    assertNotManagementResource(capacityId, config.ManagementCapacityId);
-    assertNotManagementResource(tenant.WorkspaceId, config.ManagementWorkspaceId, config.AgentWorkspaceId);
-    requireCondition(tenant.WorkspaceId, 409, "MissingWorkspace", "Create or adopt a workspace first.");
-    const token = await auth.operatorToken(req);
-    const capacities = await fabric.operator<{ value: { id: string }[] }>(token, "/capacities");
-    requireCondition(capacities.value.some(c => sameId(c.id, capacityId)), 403, "CapacityUnavailable", "The operator cannot assign this capacity.");
-    await fabric.operator(token, `/groups/${tenant.WorkspaceId}/AssignToCapacity`, "POST", { capacityId });
-    await repo.audit(getUser(req), "AssignCapacity", tenant.Id, "Accepted", tenant.Id);
-    res.status(202).json({ message: "Assignment requested. Recheck readiness after the service completes it." });
   }));
   app.post("/api/admin/tenants/:id/readiness", wrap(async (req, res) => {
     platform(req); res.json(await fabric.readiness(idParam(req), await auth.operatorToken(req)));
@@ -522,10 +495,6 @@ export async function createApp(config: AppConfig) {
     await repo.audit(getUser(req), "SetAccessGrant", input.nodeId, "Succeeded", id);
     res.json({ updated: true });
   }));
-  async function arm(req: Request, suffix = "", method = "GET", body?: unknown) {
-    platform(req);
-    return azure.capacity(suffix, method, body);
-  }
   app.get("/api/admin/capacities", wrap(async (req, res) => {
     platform(req); res.json(await capacityManagement.list());
   }));
@@ -557,15 +526,6 @@ export async function createApp(config: AppConfig) {
     res.status(202).json(await capacityManagement.bulk(await auth.operatorToken(req), input.action, input.confirmNames, getUser(req)));
   }));
   const capacityName = z.string().regex(/^[a-z][a-z0-9]{2,62}$/);
-  app.post("/api/admin/capacities", wrap(async (req, res) => {
-    const input = z.object({ name: capacityName, sku: z.string().regex(/^F(2|4|8|16|32|64|128|256|512|1024|2048|4096|8192)$/) }).strict().parse(req.body);
-    assertCapacityNamespace(input.name, config.ResourceNamePrefix);
-    requireCondition(req.session.identity?.username, 409, "MissingAdministrator", "A workforce UPN is required for capacity administration.");
-    const result = await arm(req, `/${input.name}`, "PUT", { location: config.AzureLocation, sku: { name: input.sku, tier: "Fabric" },
-      properties: { administration: { members: [req.session.identity.username] } } });
-    await repo.audit(getUser(req), "CreateCapacity", input.name, "Accepted");
-    res.status(202).json(result);
-  }));
   app.post("/api/admin/capacities/:name/action", wrap(async (req, res) => {
     platform(req);
     const resourceName = capacityName.parse(req.params.name);
@@ -592,7 +552,7 @@ export async function createApp(config: AppConfig) {
       requireCondition(!sameId(workspace.capacityId, capacity.id), 409, "CapacityInUse",
         "A registered tenant workspace still uses this capacity. Move its workspace before deleting.");
     }
-    const result = await arm(req, `/${resourceName}`, "DELETE");
+    const result = await azure.capacity(`/${resourceName}`, "DELETE");
     await repo.audit(getUser(req), "DeleteCapacity", resourceName, "Accepted");
     res.status(202).json(result);
   }));

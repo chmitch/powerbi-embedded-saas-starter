@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type CapacityPolicyStatus } from "./api";
 
 export function CapacityPolicySettings({ busy, version, run }: {

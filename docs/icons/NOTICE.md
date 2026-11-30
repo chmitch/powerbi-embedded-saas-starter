@@ -13,7 +13,6 @@ See Microsoft's [Azure architecture icon guidance](https://learn.microsoft.com/a
 | capacity.svg | analytics/Power_BI_Embedded.svg |
 | entra.svg | identity/Azure_Active_Directory.svg |
 | identity.svg | identity/Managed_Identities.svg |
-| resource.svg | general/Resource_Groups.svg |
 | sql.svg | databases/SQL_Database.svg |
 | vault.svg | security/Key_Vaults.svg |
 

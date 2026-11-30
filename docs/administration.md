@@ -100,9 +100,15 @@ In **Platform admin > Add Tenant**, supply:
 3. **Capacity:** choose an active existing customer capacity, including one
    already shared with other tenants, or select a new size and explicitly
    acknowledge its billing.
-4. **Include sample (optional, off by default):** seed the new tenant with the
-   bundled Store Sales report and semantic model. This explicitly approves
-   importing and publishing that sample; no arbitrary PBIX upload is exposed.
+4. **Sample data (optional, defaults to None):** choose the single Store Sales
+   report/model or the **Full demo package**, never both. The full package
+   imports/publishes six Microsoft reports and models, adds 15 fictional
+   application users, a secured navigation hierarchy and grants, and 3,000
+   synthetic requests over 90 days with linked render timings aligned to those
+   real reports. Fictional users cannot sign in and have no administrative roles.
+   History appears in usage insights but is not genuine activity, Fabric capacity
+   consumption or billing. Full-demo capacity must be active and verifiable in
+   the configured Azure resource group. No arbitrary PBIX upload is exposed.
 
 Select **Provision tenant**. The platform admin does not manually assemble the
 service principal, secret and workspace; the backend performs those steps.
@@ -125,17 +131,57 @@ Identity preparation precedes capacity/workspace creation in the current flow.
 | 6. Assign compute | Assign the workspace to the chosen capacity and wait for observed assignment | The workspace uses that compute; other tenants' assignments are not removed |
 | 7. Appoint the tenant admin | Register/attach the selected human identity, set its tenant-admin flag and primary-admin metadata, and grant the new tenant's initial permission defaults | A person responsible for administering the tenant in this application |
 | 8. Verify runtime readiness | Verify the workspace/name/capacity and access with the actual tenant embedding principal | Runtime access established before optional sample import |
-| 9. Include sample, if selected | Import `samples\Store Sales.pbix` using the tenant principal, wait for the import, synchronize inventory/navigation, and publish only its report/model | Sample metadata in application SQL and a published report available through normal user permissions; setup completes afterward |
+| 9. Install selected samples, if any | Single sample: import `samples\Store Sales.pbix`. Full package: seed fictional users/history, import the six checksum-verified `samples\demo` PBIXs with the tenant principal, then transactionally bind history, grants and navigation to the real reports/models | Only selected sample artifacts are published; full-package progress names each import, and saved import journals prevent duplicate uploads |
 | 10. Configure analytics, if enabled | Bind the existing principal to this tenant, add analytics-reader group membership and confirm Contributor in the isolated agent workspace | Analytics access grants; real endpoint isolation verification is still required |
 
 The human tenant administrator and the tenant service principal are **different
 identities**. Step 5 grants the service principal a Fabric workspace role; step 7
 grants the human an application role. Appointing the human does not automatically
 make them a Fabric workspace Admin, Azure capacity admin or Entra administrator.
-An empty ready tenant is valid when **Include sample** is not selected. When
-selected, the new tenant's initial admin can view/edit the published sample through
-their full root defaults. Other users still need membership and permission grants;
-seeding does not grant platform admins tenant content access.
+An empty ready tenant is valid when **None** is selected. With the single sample,
+the new tenant's initial admin can view/edit it through their full root defaults.
+The full package has an inheritance-breaking demo folder: the initial admin
+receives an explicit **View** grant there and can manage its permissions.
+Other real users still need membership and grants; seeding does not give
+platform-only admins tenant content access. The setup form's sample choices
+apply only when creating a tenant; existing tenants use the separate action below.
+
+Samples are preflighted before any tenant/resource creation. Full imports can
+take several minutes; reopen **Tenant Details** to observe progress or explicitly
+retry unfinished steps as the original operator. Retries reuse manifests and
+saved import IDs; unknown upload outcomes require workspace/journal reconciliation,
+not another upload. A completed full package is recognized by **Add sample
+report**, so it does not add another Store Sales copy. Later administrator edits
+are not republished or overwritten when final setup checkpointing is retried.
+Partial workspace imports and synthetic metadata are preserved on failure;
+removal needs explicit ownership review, not a setup rollback.
+
+### Install the full demo package into an existing tenant
+
+Open **Platform admin > Tenant Details > Demo sample package**. For a ready
+tenant with an existing workspace and embedding identity, select the confirmation
+checkbox and **Install full demo package**. The server verifies the confirmed
+workspace and current active customer capacity; no new workspace, principal,
+capacity, administrator appointment or analytics setup is performed.
+Unsaved configuration edits are not submitted by this action.
+
+The package adds its six reports/models, 15 fictional users, navigation/grants
+and synthetic history beside existing non-demo data. It does not merge an
+existing ordinary Store Sales report into the demo package or rewrite that
+report's real usage. Current tenant administrators receive View on the demo
+folder; the platform operator receives no tenant membership or content grants.
+Package ownership conflicts or manually changed demo records require review
+instead of automatic adoption, overwriting or reseeding.
+
+The existing progress panel shows the installation and per-report progress.
+**View demo package progress** reopens its saved operation. Only the original
+operator, still a platform administrator, can retry unfinished work; retries
+recheck the pinned workspace/capacity. Existing reports remain available and a
+failed demo installation does not change tenant readiness.
+An installed package is clearly identified and cannot be installed twice,
+including packages installed during initial provisioning or by the operator CLI.
+Concurrent setup/sample work must finish first. No capacity is resumed by this
+action, and publication does not grant platform-only report access.
 
 ### Appointing and changing tenant administrators
 
@@ -186,9 +232,10 @@ process, allow up to 90 seconds for its worker lease to expire. Unknown app/
 workspace creation outcomes require manual reconciliation, not blind recreation.
 Failed/new capacity can continue billing; there is no automatic cloud rollback.
 
-Initial sample seeding is available on **Add Tenant**, not existing-tenant
-platform settings or adoption. A tenant admin can also add it later from their
-own console. Saved import IDs are reused after import polling or
+Initial sample seeding is available on **Add Tenant**, not the existing-tenant
+configuration form or adoption. Existing Tenant Details has the separate
+**Install full demo package** action; a tenant admin can also add the single
+sample later from their own console. Saved import IDs are reused after import polling or
 metadata failures. If upload acceptance is unknown without a saved import ID, or
 Power BI marks the import failed, reconcile that tenant's workspace/import
 history manually; automatic duplicate upload, overwrite and cleanup are blocked.
@@ -447,6 +494,7 @@ effective-identity RLS, and chained/composite models remain outside the supporte
 initial content workflow.
 
 The hierarchy is shared by the tenant, not customized per user. Tenant admins
-manage their own users/content/navigation; capacity lifecycle, tenant creation,
-service-principal setup and admin appointments remain platform responsibilities.
+manage their own users/content/navigation and may appoint additional registered
+own-tenant administrators. Capacity lifecycle, tenant creation, service-principal
+setup, primary-admin replacement and administrator revocation remain platform responsibilities.
 Application ACLs do not revoke any direct Fabric access a person holds separately.

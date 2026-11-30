@@ -34,12 +34,22 @@ users view, edit, copy, or create reports within their assigned tenant workspace
 Each tenant has a dedicated embedding identity; users belong to one application
 tenant and cannot select another tenant's workspace for embedding.
 
-For demos, new-tenant setup offers an optional **Include sample** checkbox. The
-backend imports the bundled Store Sales PBIX into that tenant's workspace,
+For demos, new-tenant setup offers **Sample data** choices: None (default), a
+single Store Sales report/model, or the full six-report package. The single-sample
+backend path imports the bundled Store Sales PBIX into that tenant's workspace,
 registers its report/model and navigation metadata in SQL, and publishes just
 those sample artifacts for users with the required permissions.
 Tenant administrators can also choose **Add sample report** later in their
 own-tenant console, without changing capacity, workspace, identities or grants.
+
+The optional [sample-data package](docs/development.md#synthetic-demonstration-data)
+provides fictional users, permissions and usage history, with conversion to six
+real Microsoft sample reports/models bundled under `samples\demo`. It is an
+explicit new-tenant setup choice or a confirmed **Install full demo package**
+action in existing Tenant Details, with an operator CLI also available.
+Deployment packages the files but does not seed data; neither startup
+nor the tenant-admin sample action installs the full package. Sample business data and synthetic usage
+must not be treated as real customer activity.
 
 ## Logical topology
 
@@ -146,6 +156,7 @@ procedures are described in the corresponding sections below.
 | Versioned SQL and repository operations | `src\server\src\db.ts`, `migrations.ts`, `repository.ts` |
 | Guided setup with SQL checkpoints/leases | `src\server\src\provisioning.ts` |
 | Fixed demo PBIX asset and tenant-scoped import | `src\server\src\sample.ts`, `fabric.ts`, `samples\Store Sales.pbix` |
+| Optional synthetic history and six-report sample package | `src\server\src\demo-data.ts`, `demo-samples.ts`, `samples\demo` |
 | In-process reconciliation and failure-driven recovery | `src\server\src\background.ts`, `capacity-recovery.ts` |
 | Scoped ARM inventory, capacity changes and billing opt-in | `src\server\src\capacity-management.ts`, `capacity-policy.ts` |
 | Initial request/render tracking and SQL insight queries | `src\server\src\report-requests.ts`, `report-renders.ts`, `insights.ts` |
@@ -251,7 +262,7 @@ Platform users must not reuse a tenant-detail source for cross-tenant questions:
 an independently restricted aggregate-only source/identity remains separate work.
 
 Guided provisioning conditionally adds group membership and agent-workspace
-Contributor for the existing principal. Legacy/manual identity configuration
+Contributor for the existing principal. Existing/manual identity configuration
 requires the explicit analytics repair endpoint or incremental script.
 Replication/item/group grants may lag. Verification must run as each actual
 tenant principal, confirm its SID and one visible own-tenant row, reject all
@@ -296,7 +307,9 @@ SQL constraints and backend checks reject cross-tenant associations.
 Platform admins create/adopt tenants, manage infrastructure/capacities, and appoint
 tenant admins. They cannot use platform status to read reports, edit navigation,
 manage tenant users, or bypass embedding authorization. Tenant admins manage
-only their own tenant and cannot set administrative role flags through user APIs.
+only their own tenant. Ordinary user-registration/permission APIs cannot set
+administrative flags; a separate appointment endpoint lets tenant admins promote
+registered own-tenant users, without primary replacement, revocation or platform promotion.
 
 Platform appointment accepts an exact UPN or manual object-ID/display-name pair.
 Tenant-user registration uses the same server-side exact-UPN resolver, after
@@ -394,13 +407,13 @@ The tables are:
 
 | Table | Stored state |
 | --- | --- |
-| `SchemaVersions` | Applied migration versions (source defines versions 1-6) |
+| `SchemaVersions` | Applied migration versions; `migrations.ts` defines the required schema |
 | `Tenants` | Workspace mapping, embedding-identity references, lifecycle/readiness, primary administrator |
 | `Users` | Stable directory identity, sole tenant, admin flags, root permission defaults |
 | `Content` | Reports/models, external IDs, report-model dependency, publication/deletion/security flags |
 | `Nodes` | Canonical navigation/security hierarchy, labels, order and inheritance breaks |
 | `Grants` | User/item permission masks scoped to a tenant |
-| `Settings` | Bootstrap completion and verified workspace-capacity bindings |
+| `Settings` | Bootstrap completion, verified workspace-capacity bindings, and optional demo manifests/import journals/leases |
 | `Audit` | Safe actor/action/resource/outcome records |
 | `ReportRenders` | Completed initial report renders: authenticated identity and report snapshots, request/receipt/completion times and elapsed milliseconds |
 | `ReportRequests` | Authenticated initial known-report request attempts, identity/report snapshots, first client/server timestamps, outcome and stable server-generated render nonce |
@@ -459,9 +472,8 @@ are retained in these records.
 Completion is a small same-origin keepalive request. Tracking failures do not
 block report interaction and show a warning; abandoned loads, unavailable storage,
 expired sessions or failed delivery can leave no record. There is no durable
-browser queue, automatic write replay or retention job. Apply migration 5 before
-enabling this code in an existing deployment; code-only ZIP publication does not
-apply migrations.
+browser queue, automatic write replay or retention job. Verify the current
+schema before publication; code-only ZIP publication does not apply migrations.
 
 Administrator insights are **native app pages**, not embedded Power BI reports.
 Platform aggregates read transactional management SQL with the runtime identity;
@@ -471,8 +483,8 @@ backend checks the SQL identity and requires exactly one visible own-tenant row
 before reading details; missing configuration/mappings, unavailable analytics or
 unexpected tenant visibility fail closed without a shared-identity fallback.
 Mirrored tenant inventory and telemetry are eventually consistent and can lag
-recent changes. Apply the updated curated views with `--setup-analytics` before
-publishing this query path. The backend makes no
+recent changes. Verify the curated view definitions in `analytics-security.ts`
+and apply them with `--setup-analytics` before enabling Tenant Insights. The backend makes no
 workspace inventory, embed-token, customer-capacity or billing API calls.
 Management SQL, application authentication and credential-store availability
 remain prerequisites. Paused customer capacity does not block the pages.
@@ -561,8 +573,11 @@ active existing capacity or an explicitly approved new SKU. The backend:
 6. Appoints the initial/replacement human administrator atomically in application
    SQL; this does not automatically grant them a human Fabric workspace role.
 7. Verifies actual tenant-principal workspace access.
-8. If **Include sample** was selected for a new tenant, imports and publishes the
-   bundled report/model and synchronizes their metadata before completing setup.
+8. If samples were selected for a new tenant, imports/publishes the single bundled
+   report/model or installs the full demo package, including fictional users,
+   hierarchy/grants and synthetic history aligned to its six real reports/models.
+9. If analytics is configured, maps the tenant principal and reconciles its
+   analytics-reader group and isolated agent-workspace access.
 
 Readiness establishes infrastructure/runtime access, not arbitrary content
 deployment, publication or end-user report grants. Without sample seeding, a
@@ -573,6 +588,10 @@ admin, who uses the workflow in [the administrator guide](docs/administration.md
 Settings edits reuse tenant/workspace/identity IDs; rename/capacity changes do
 not recreate the workspace or discard content/ACLs. Additional administrator
 appointments remain independent. Data-source/gateway settings are excluded.
+Creation and assignment use the checkpointed setup endpoints; separate one-off
+workspace/identity/access/assignment and standalone capacity-creation routes are
+not supported. Targeted capacity resume and workspace-access repair remain
+separate confirmed operations.
 
 Setup workers run in-process with 90-second SQL leases, 20-second lease-only
 heartbeats, and a unique running-operation-per-tenant index. Completed steps pin
@@ -587,10 +606,34 @@ request may blindly recreate it. Failed resources are not automatically deleted.
 
 `samples\Store Sales.pbix` is a backend asset included in source control and the
 Azure deployment ZIP, not the public frontend directory. The setup request
-accepts only an optional `includeSample` boolean, defaulting to off; it accepts
+accepts optional `includeSample` and `includeDemoPackage` booleans, both defaulting
+to off and mutually exclusive; it accepts
 no client file path, upload URL or destination workspace. Existing-tenant settings
 and workspace adoption do not seed implicitly; a tenant admin can request the
 sample separately once their tenant is ready.
+
+The full package loads six checksum-pinned local PBIXs and their license from
+`samples\demo`, also private backend ZIP assets. Before creating resources, setup
+rejects missing/changed assets. After runtime verification it pins the workspace,
+verifies the customer ARM capacity binding regardless of auto-resume policy,
+seeds the deterministic synthetic history and runs the existing journaled
+import/conversion service. No import-stage capacity resume is authorized.
+The package's renewable lease and per-file import IDs complement the setup lease;
+progress callbacks also checkpoint under the live setup lease. Conversion,
+publication and its committed marker are transactional. A retry after that commit
+does not reseed or republish subsequent administrator edits. The full package's
+demo folder breaks inheritance and explicitly grants the initial admin View.
+Fictional users are not directory accounts or admins; history is synthetic app
+usage, not CU consumption/billing. Unknown uploads require manual reconciliation.
+The tenant-admin single-sample action recognizes a full-package setup and does
+not add a second Store Sales report. Existing-tenant setup cannot opt into either
+package; it uses a separate confirmed platform-only demo installation endpoint
+and `kind: demo` operation instead. This pins the existing workspace/capacity,
+rechecks the original operator's platform authority and tenant readiness, and
+runs only the demo importer. It never replays setup, grants the platform operator
+content access or changes tenant readiness on failure. Installed markers from
+CLI conversion are recognized too; repeated requests reopen the existing
+operation or report the package already installed.
 
 The tenant-admin **Add sample report** action uses tenant-scoped sample
 status/add/retry endpoints under `/api/tenants/:id/sample`. The backend requires
@@ -704,8 +747,8 @@ capacity writes are never automatically replayed.
 Management workspace/capacity IDs are externally pinned. They are excluded from
 adoption, tenant assignment, in-app customer capacity mutation and embedding,
 even if tenant records are misconfigured. Tenant principals never receive
-management-workspace membership; the optional database item Read/analytics
-exception is described below.
+management-workspace membership; see the restricted database item Read/endpoint
+exception under [analytics security](#optional-data-agent-analytics-security).
 Capacity deletion blocks known registered-workspace assignments but cannot prove
 the absence of unmanaged consumers. Shared-capacity changes affect every assigned
 tenant; full impact/decommissioning workflows and load-based sizing remain work.

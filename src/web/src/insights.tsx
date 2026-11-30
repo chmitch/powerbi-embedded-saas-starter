@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { DailyRenders, InsightWindow, PlatformInsights, ReportInsights, TenantInsights, UserInsights } from "./insight-types";
 import { dailySeries, hourlySeries, insightPresets, presetWindow, type InsightPreset } from "./insight-chart-data";

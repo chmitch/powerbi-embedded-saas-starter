@@ -16,6 +16,7 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
     DisplayName: "Operator", IsPlatformAdmin: true, IsTenantAdmin: false, DefaultPermissions: 0 };
   const operation = { id: operationId, tenantId, status: "Running", steps: [], error: null, canRetry: false, recoveryRequired: false };
   const starts: unknown[][] = [];
+  const demoStarts: unknown[][] = [];
   let settingsReads = 0, progressReads = 0, retries = 0;
   let activeSetup = false;
   context.mock.method(AuthService.prototype, "callback", async req => {
@@ -25,6 +26,7 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
   context.mock.method(Repository.prototype, "user", async () => user);
   context.mock.method(Database.prototype, "query", async () => activeSetup ? [{ Id: operationId }] : []);
   context.mock.method(TenantProvisioner.prototype, "start", async (...args) => { starts.push(args); return operation; });
+  context.mock.method(TenantProvisioner.prototype, "addDemoPackage", async (...args) => { demoStarts.push(args); return { ...operation, kind: "demo" }; });
   context.mock.method(TenantProvisioner.prototype, "settings", async () => { settingsReads++; return { tenant: { Id: tenantId } }; });
   context.mock.method(TenantProvisioner.prototype, "operation", async () => { progressReads++; return operation; });
   context.mock.method(TenantProvisioner.prototype, "view", value => value);
@@ -46,6 +48,8 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
     assert.equal((await request("/api/admin/tenants", "POST", { ...input, capacity: { mode: "new", sku: "F2" } })).status, 400);
     assert.equal((await request("/api/admin/tenants", "POST", { ...input, administratorUpn: "invalid" })).status, 400);
     assert.equal((await request("/api/admin/tenants", "POST", { ...input, includeSample: "yes" })).status, 400);
+    assert.equal((await request("/api/admin/tenants", "POST", { ...input, includeDemoPackage: true })).status, 400);
+    assert.equal((await request("/api/admin/tenants", "POST", { ...input, includeSample: false, includeDemoPackage: "yes" })).status, 400);
     assert.equal((await request("/api/admin/tenants", "POST", { ...input, samplePath: "../private.pbix", workspaceId: tenantId })).status, 400);
     const response = await request("/api/admin/tenants", "POST", input);
     assert.equal(response.status, 202); assert.ok(!JSON.stringify(await response.json()).includes("backend-only-token"));
@@ -54,6 +58,18 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
     assert.equal((starts[0]![0] as { includeSample: boolean }).includeSample, true);
     assert.equal((await request(`/api/admin/tenants/${tenantId}/setup`, "POST", input)).status, 202);
     assert.equal(starts[1]![4], tenantId);
+    assert.equal((await request("/api/admin/tenants", "POST", { ...input, includeSample: false, includeDemoPackage: true })).status, 202);
+    assert.equal((starts[2]![0] as { includeDemoPackage: boolean }).includeDemoPackage, true);
+    const demoInput = { requestId: operationId, confirmWorkspaceId: tenantId, confirmDemoData: true };
+    const demoRoute = `/api/admin/tenants/${tenantId}/demo`;
+    assert.equal((await request(demoRoute, "POST", { requestId: operationId })).status, 400);
+    assert.equal((await request(demoRoute, "POST", { ...demoInput, confirmDemoData: false })).status, 400);
+    assert.equal((await request(demoRoute, "POST", { ...demoInput, samplePath: "../private.pbix" })).status, 400);
+    assert.equal((await fetch(`${base}${demoRoute}`, { method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" }, body: JSON.stringify(demoInput) })).status, 403);
+    assert.equal((await request(demoRoute, "POST", demoInput)).status, 202);
+    assert.equal(demoStarts.length, 1); assert.equal(demoStarts[0]![0], tenantId);
+    assert.equal(demoStarts[0]![2], "backend-only-token"); assert.equal(demoStarts[0]![4], tenantId);
     activeSetup = true;
     for (const suffix of ["identity", "workspace", "access", "capacity", "readiness", "admins"])
       assert.equal((await request(`/api/admin/tenants/${tenantId}/${suffix}`, "POST", {})).status, 409);
@@ -64,7 +80,10 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
     user.IsPlatformAdmin = false; user.TenantId = tenantId; user.IsTenantAdmin = true;
     for (const [route, method] of routes) assert.equal((await request(route, method)).status, 403);
     assert.equal((await request("/api/admin/tenants", "POST", input)).status, 403);
+    assert.equal((await request("/api/admin/tenants", "POST", { ...input, includeSample: false, includeDemoPackage: true })).status, 403);
     assert.equal((await request(`/api/admin/tenants/${tenantId}/setup`, "POST", input)).status, 403);
-    assert.equal(starts.length, 2); assert.equal(settingsReads, 1); assert.equal(progressReads, 1); assert.equal(retries, 1);
+    assert.equal((await request(demoRoute, "POST", demoInput)).status, 403);
+    assert.equal(demoStarts.length, 1);
+    assert.equal(starts.length, 3); assert.equal(settingsReads, 1); assert.equal(progressReads, 1); assert.equal(retries, 1);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); }
 });

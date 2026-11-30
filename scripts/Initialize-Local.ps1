@@ -140,6 +140,7 @@ if ($CreateServicePrincipalGroup -and -not $ServicePrincipalGroupId) {
 if ($GrantAdminConsent) {
     Ensure-DelegatedAdminConsent $application.appId $principal.id $resource.value[0].id $delegatedScopes
 }
+$previousApp=$configuration.App
 $configuration.App=@{
     DirectoryTenantId=$account.tenantId; WebClientId=$application.appId; WebClientSecretName=$names.WebClientSecretName;
     SessionSecretName=$names.SessionSecretName; KeyVaultUri=$vaultUri; LocalSecretsPath=$localSecretsPath; BootstrapObjectId=$operator.id; ResourceNamePrefix=$names.BaseName;
@@ -150,6 +151,9 @@ $configuration.App=@{
     AutoResumeCapacities=($EnableCapacityAutoResume.IsPresent -or $configuration.App['AutoResumeCapacities'] -eq $true);
     RuntimeManagedIdentityClientId=''; ProvisioningManagedIdentityClientId='';
     ServicePrincipalGroupId=$(if ($ServicePrincipalGroupId) { $ServicePrincipalGroupId } elseif ($configuration.App['ServicePrincipalGroupId']) { $configuration.App['ServicePrincipalGroupId'] } else { '' })
+}
+foreach ($key in @('AgentWorkspaceId','AnalyticsReaderGroupId','AnalyticsReaderGroupName','AnalyticsEndpointId','AnalyticsSqlServer','AnalyticsSqlDatabase')) {
+    if ($previousApp.ContainsKey($key)) { $configuration.App[$key]=$previousApp[$key] }
 }
 $configuration.Deployment=@{} + $fabric.Deployment
 if ($vault) { $configuration.Deployment.VaultId=$vault.id }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type CapacityResult, type Check, type Tenant, type TenantCapacityStatus, type TenantSettings } from "./api";
 
 type ConfigurationChoice = "existing" | "new" | "review";

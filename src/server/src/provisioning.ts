@@ -9,24 +9,27 @@ import type { Repository } from "./repository.js";
 import type { Executor } from "./db.js";
 import { assertSampleAvailable } from "./sample.js";
 import { AnalyticsProvisioner, analyticsConfigured } from "./analytics-security.js";
+import { DemoSamplePackage, demoSamplesBoundName, loadDemoSampleAssets } from "./demo-samples.js";
 
 export const setupSchema = z.object({
   requestId: z.uuid(), name: z.string().trim().min(1).max(200),
   administratorUpn: userPrincipalNameSchema.optional(),
   replaceAdministrator: z.boolean().default(false),
   includeSample: z.boolean().optional(),
+  includeDemoPackage: z.boolean().optional(),
   capacity: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("existing"), id: z.uuid() }).strict(),
     z.object({ mode: z.literal("new"), sku: z.string().regex(/^F(2|4|8|16|32|64|128|256|512|1024|2048|4096|8192)$/), confirmBilling: z.literal(true) }).strict(),
   ]),
-}).strict();
+}).strict().refine(input => !(input.includeSample && input.includeDemoPackage),
+  { message: "Choose either the single sample or the full demo package, not both." });
 export type SetupInput = z.infer<typeof setupSchema>;
 interface Capacity { id: string; displayName: string; state: string }
 interface ArmCapacity {
   name: string; location: string; sku: { name: string };
   tags?: Record<string, string>; properties: { state?: string; provisioningState?: string };
 }
-type StepKey = "identity" | "capacity" | "workspace" | "access" | "assignment" | "administrator" | "verification" | "sample" | "analytics";
+type StepKey = "identity" | "capacity" | "workspace" | "access" | "assignment" | "administrator" | "verification" | "sample" | "demo" | "analytics";
 interface Step { key: StepKey; label: string; status: "pending" | "running" | "done" | "failed"; message?: string }
 interface State {
   kind?: "setup";
@@ -36,11 +39,15 @@ interface State {
   capacityId?: string; capacityName?: string; capacityRequested?: boolean;
   identityRequested?: boolean; workspaceRequested?: boolean; recoveryRequired?: boolean;
   sample?: { requested?: boolean; importId?: string; published?: boolean };
+  demoWorkspaceId?: string;
 }
 interface SampleState extends Pick<State, "steps" | "sample" | "recoveryRequired"> {
   kind: "sample"; workspaceId: string;
 }
-type OperationState = State | SampleState;
+interface DemoState extends Pick<State, "steps" | "recoveryRequired"> {
+  kind: "demo"; workspaceId: string; capacityId: string;
+}
+type OperationState = State | SampleState | DemoState;
 interface Operation {
   Id: string; TenantId: string; ActorId: string; RequestJson: string; StateJson: string;
   Status: "Running" | "Succeeded" | "Failed"; Error: string | null;
@@ -53,6 +60,7 @@ const stepLabels: [StepKey, string][] = [
   ["assignment", "Assign workspace capacity"], ["administrator", "Set tenant administrator"],
   ["verification", "Verify workspace and runtime access"],
   ["sample", "Import and publish bundled sample"],
+  ["demo", "Install full demo reports, users and usage history"],
 ];
 const isNotFound = (error: unknown) => error instanceof AppError && error.code === "Upstream404";
 
@@ -61,7 +69,8 @@ export class TenantProvisioner {
   private running = new Set<string>();
   private lostLeases = new Set<string>();
   constructor(private repo: Repository, private azure: AzureServices, private fabric: FabricService,
-    private wait: () => Promise<unknown> = () => delay(5000), private pollLimit = 180) {}
+    private wait: () => Promise<unknown> = () => delay(5000), private pollLimit = 180,
+    private demoAssets = loadDemoSampleAssets) {}
 
   async operation(id: string) {
     const [operation] = await this.repo.db.query<Operation>("SELECT * FROM app.ProvisioningOperations WHERE Id=@id", { id });
@@ -73,7 +82,7 @@ export class TenantProvisioner {
     const expires = operation.LeaseUntil ? new Date(operation.LeaseUntil).getTime() :
       new Date(operation.UpdatedAt ?? operation.CreatedAt ?? Date.now()).getTime() + 90_000;
     const interrupted = operation.Status === "Running" && expires < Date.now();
-    return { id: operation.Id, tenantId: operation.TenantId, status: interrupted ? "Interrupted" : operation.Status,
+    return { id: operation.Id, tenantId: operation.TenantId, kind: state.kind ?? "setup", status: interrupted ? "Interrupted" : operation.Status,
       steps: state.steps, error: operation.Error, recoveryRequired: Boolean(state.recoveryRequired),
       canRetry: !state.recoveryRequired && (operation.Status === "Failed" || Boolean(interrupted)) };
   }
@@ -90,11 +99,12 @@ export class TenantProvisioner {
   }
   private async latestSample(tenantId: string, executor: Executor = this.repo.db) {
     const [operation] = await executor.query<Operation>(`SELECT TOP(1) * FROM app.ProvisioningOperations
-      WHERE TenantId=@id AND (JSON_VALUE(StateJson,'$.kind')='sample' OR JSON_VALUE(RequestJson,'$.includeSample')='true')
+      WHERE TenantId=@id AND (JSON_VALUE(StateJson,'$.kind')='sample' OR JSON_VALUE(StateJson,'$.kind')='demo' OR JSON_VALUE(RequestJson,'$.includeSample')='true'
+        OR JSON_VALUE(RequestJson,'$.includeDemoPackage')='true')
       ORDER BY CreatedAt DESC`, { id: tenantId });
     if (operation?.Status === "Failed") {
       const state = JSON.parse(operation.StateJson) as OperationState;
-      if (state.kind !== "sample" && !state.recoveryRequired && !state.sample?.requested &&
+      if (state.kind !== "sample" && state.kind !== "demo" && !state.recoveryRequired && !state.sample?.requested &&
         !state.sample?.importId && !state.sample?.published &&
         state.steps.find(step => step.key === "sample")?.status === "pending") {
         const [latest] = await executor.query<Operation>(
@@ -155,6 +165,69 @@ export class TenantProvisioner {
     requireCondition(tenant.Status === "Ready" && sameId(tenant.WorkspaceId, state.workspaceId), 409, "TenantNotReady",
       "The tenant workspace changed or is not ready. Ask a platform administrator to repair it before retrying.");
   }
+  private latestDemo(tenantId: string, executor: Executor = this.repo.db) {
+    return executor.query<Operation>(`SELECT TOP(1) * FROM app.ProvisioningOperations WHERE TenantId=@id AND
+      (JSON_VALUE(StateJson,'$.kind')='demo' OR JSON_VALUE(RequestJson,'$.includeDemoPackage')='true') ORDER BY CreatedAt DESC`,
+    { id: tenantId }).then(rows => rows[0]);
+  }
+  async addDemoPackage(tenantId: string, actor: User, token: string, requestId: string, confirmWorkspaceId: string) {
+    requireCondition(actor.IsPlatformAdmin, 403, "PlatformAdminRequired", "Platform administrator permission is required.");
+    z.uuid().parse(requestId); z.uuid().parse(confirmWorkspaceId);
+    const tenant = await this.repo.tenant(tenantId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    requireCondition(sameId(tenant.WorkspaceId, confirmWorkspaceId), 409, "DemoTenantChanged", "The tenant workspace changed. Reopen Tenant Details and confirm again.");
+    const [prior] = await this.repo.db.query<Operation>("SELECT * FROM app.ProvisioningOperations WHERE Id=@id", { id: requestId });
+    if (prior) {
+      requireCondition(sameId(prior.TenantId, tenant.Id) && sameId(prior.ActorId, actor.Id) &&
+        (JSON.parse(prior.StateJson) as OperationState).kind === "demo", 409, "RequestIdConflict", "This request ID belongs to another operation.");
+      return this.view(prior);
+    }
+    const existing = await this.latestDemo(tenant.Id);
+    if (existing) return this.view(existing);
+    requireCondition(tenant.Status === "Ready" && tenant.WorkspaceId && tenant.EmbeddingClientId && tenant.SecretName,
+      409, "TenantNotReady", "Complete tenant workspace and identity setup before installing the demo package.");
+    await this.demoAssets();
+    const workspace = await this.fabric.operator<Workspace>(token, `/groups/${tenant.WorkspaceId}`);
+    requireCondition(sameId(workspace.id, tenant.WorkspaceId) && workspace.isOnDedicatedCapacity && workspace.capacityId,
+      409, "DemoCapacityUnverified", "Verify the tenant's assigned customer capacity before installing the demo package.");
+    assertNotManagementResource(workspace.capacityId, this.azure.config.ManagementCapacityId);
+    const operation = await this.repo.db.transaction(async tx => {
+      const [current] = await tx.query<Tenant>("SELECT * FROM app.Tenants WITH(UPDLOCK,HOLDLOCK) WHERE Id=@id", { id: tenant.Id });
+      requireCondition(current?.Status === "Ready" && sameId(current.WorkspaceId, confirmWorkspaceId), 409, "DemoTenantChanged",
+        "Tenant readiness or workspace changed. Reopen Tenant Details and confirm again.");
+      const [duplicate] = await tx.query<Operation>("SELECT * FROM app.ProvisioningOperations WHERE Id=@id", { id: requestId });
+      if (duplicate) {
+        requireCondition(sameId(duplicate.TenantId, tenant.Id) && sameId(duplicate.ActorId, actor.Id) &&
+          (JSON.parse(duplicate.StateJson) as OperationState).kind === "demo", 409, "RequestIdConflict", "This request ID belongs to another operation.");
+        return duplicate;
+      }
+      const previous = await this.latestDemo(tenant.Id, tx);
+      if (previous) return previous;
+      const active = await tx.query("SELECT Id FROM app.ProvisioningOperations WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@id AND Status='Running'", { id: tenant.Id });
+      requireCondition(!active.length, 409, "SetupInProgress", "Wait for the current tenant operation to finish before installing demo data.");
+      const [bound] = await tx.query("SELECT Value FROM app.Settings WHERE Name=@name", { name: demoSamplesBoundName(tenant.Id) });
+      requireCondition(!bound, 409, "DemoAlreadyInstalled", "This tenant already has the full demo package. Existing data will not be reseeded.");
+      const state: DemoState = { kind: "demo", workspaceId: tenant.WorkspaceId!, capacityId: workspace.capacityId!,
+        steps: [{ key: "demo", label: "Install full demo reports, users and usage history", status: "pending" }] };
+      await tx.query(`INSERT app.ProvisioningOperations(Id,TenantId,ActorId,RequestJson,StateJson,Status)
+        VALUES(@operationId,@id,@actorId,@request,@state,'Running')`,
+      { operationId: requestId, id: tenant.Id, actorId: actor.Id,
+        request: JSON.stringify({ kind: "demo", requestId, confirmWorkspaceId, confirmDemoData: true }), state: JSON.stringify(state) });
+      return null;
+    });
+    if (operation) return this.view(operation);
+    this.launch(requestId, token);
+    return this.view(await this.operation(requestId));
+  }
+  private async authorizeDemo(operation: Operation, state: DemoState) {
+    const [actor] = await this.repo.db.query<User>("SELECT * FROM app.Users WHERE Id=@id", { id: operation.ActorId });
+    requireCondition(actor?.IsPlatformAdmin, 403, "PlatformAdminRequired", "The operator who started the demo installation must still be a platform administrator.");
+    const tenant = await this.repo.tenant(operation.TenantId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    requireCondition(tenant.Status === "Ready" && sameId(tenant.WorkspaceId, state.workspaceId), 409, "DemoTenantChanged",
+      "The tenant workspace changed or is not ready. Repair its configuration before retrying.");
+    return tenant;
+  }
   async settings(tenantId: string, token: string) {
     const tenant = await this.repo.tenant(tenantId);
     assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
@@ -173,9 +246,12 @@ export class TenantProvisioner {
     }
     const [latest] = await this.repo.db.query<Operation>(
       "SELECT TOP(1) * FROM app.ProvisioningOperations WHERE TenantId=@id ORDER BY CreatedAt DESC", { id: tenantId });
+    const [bound] = await this.repo.db.read("SELECT Value FROM app.Settings WHERE Name=@name", { name: demoSamplesBoundName(tenantId) });
+    const demo = await this.latestDemo(tenantId);
     return { tenant, workspace, workspaceIssue, administratorUpn: upn,
       administrators: administrators.map(({ Id, ObjectId, DisplayName }) => ({ Id, ObjectId, DisplayName })),
-      operation: latest ? this.view(latest) : null };
+      operation: latest ? this.view(latest) : null,
+      demoPackage: { installed: Boolean(bound), operation: demo ? this.view(demo) : null } };
   }
   async start(input: SetupInput, actor: User, operatorUpn: string, token: string, tenantId?: string) {
     const [prior] = await this.repo.db.query<Operation>("SELECT * FROM app.ProvisioningOperations WHERE Id=@id", { id: input.requestId });
@@ -187,14 +263,17 @@ export class TenantProvisioner {
     const id = tenantId ?? randomUUID();
     const tenant = tenantId ? await this.repo.tenant(id) : undefined;
     assertNotManagementResource(tenant?.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
-    requireCondition(!input.includeSample || !tenant, 400, "NewTenantSampleOnly", "The bundled sample can only be included when creating a new tenant.");
+    requireCondition(!(input.includeSample && input.includeDemoPackage), 400, "SampleSelectionConflict",
+      "Choose either the single sample or the full demo package, not both.");
+    requireCondition(!(input.includeSample || input.includeDemoPackage) || !tenant, 400, "NewTenantSampleOnly", "Samples can only be included when creating a new tenant.");
     if (input.includeSample) await assertSampleAvailable();
+    if (input.includeDemoPackage) await this.demoAssets();
     if (tenant) {
       const [latest] = await this.repo.db.query<Operation>(
         "SELECT TOP(1) * FROM app.ProvisioningOperations WHERE TenantId=@id ORDER BY CreatedAt DESC", { id });
       if (latest) {
         const checkpoint = JSON.parse(latest.StateJson) as OperationState;
-        requireCondition(checkpoint.kind === "sample" || !checkpoint.recoveryRequired ||
+        requireCondition(checkpoint.kind === "sample" || checkpoint.kind === "demo" || !checkpoint.recoveryRequired ||
           ((!checkpoint.identityRequested || tenant.EmbeddingAppObjectId) && (!checkpoint.workspaceRequested || tenant.WorkspaceId)),
         409, "RecoveryRequired", "An earlier creation has an unknown outcome. Reconcile and pin the existing Entra application/workspace before starting another setup.");
       }
@@ -215,7 +294,7 @@ export class TenantProvisioner {
       400, "ConfirmAdministratorChange", "Confirm replacing the current primary tenant administrator.");
     const state: State = { input, identity, previousAdminId, operatorUpn, isNewTenant: !tenant,
       steps: [...stepLabels, ...(analyticsConfigured(this.azure.config) ? [["analytics", "Configure tenant analytics access"] as [StepKey, string]] : [])]
-        .filter(([key]) => key !== "sample" || input.includeSample)
+        .filter(([key]) => (key !== "sample" || input.includeSample) && (key !== "demo" || input.includeDemoPackage))
         .map(([key, label]) => ({ key, label, status: "pending" })) };
     if (input.capacity.mode === "existing") {
       assertNotManagementResource(input.capacity.id, this.azure.config.ManagementCapacityId);
@@ -254,7 +333,8 @@ export class TenantProvisioner {
     const view = this.view(operation);
     requireCondition(view.canRetry, 409, "CannotRetry", "This operation is running, complete, or requires manual resource recovery.");
     const state = JSON.parse(operation.StateJson) as OperationState;
-    if (state.kind !== "sample" && state.input.includeSample &&
+    if (state.kind === "demo") await this.authorizeDemo(operation, state);
+    if (state.kind !== "sample" && state.kind !== "demo" && state.input.includeSample &&
       state.steps.find(step => step.key === "sample")?.status === "pending") {
       const current = await this.latestSample(operation.TenantId);
       requireCondition(current && sameId(current.Id, operation.Id), 409, "CannotRetry",
@@ -312,6 +392,17 @@ export class TenantProvisioner {
     }, 20_000);
     heartbeat.unref();
     try {
+      if (state.kind === "demo") {
+        await this.authorizeDemo(operation, state);
+        const step = state.steps[0]!;
+        step.status = "running"; step.message = "Verifying the existing tenant and its demo package.";
+        await this.save(operation, state);
+        await this.seedDemo(operation, state, token);
+        step.status = "done"; step.message = "Confirmed.";
+        await this.repo.audit({ Id: operation.ActorId, TenantId: null }, "InstallDemoPackage", operation.Id, "Succeeded", operation.TenantId);
+        await this.save(operation, state, "Succeeded");
+        return;
+      }
       if (state.kind === "sample") {
         await this.authorizeSample(operation, state);
         const step = state.steps[0]!;
@@ -396,6 +487,10 @@ export class TenantProvisioner {
         } else if (step.key === "sample") {
           requireCondition(state.isNewTenant && state.input.includeSample, 409, "NewTenantSampleOnly", "Sample seeding is restricted to opted-in new tenants.");
           await this.seedSample(operation, state);
+        } else if (step.key === "demo") {
+          requireCondition(state.isNewTenant && state.input.includeDemoPackage && !state.input.includeSample,
+            409, "NewTenantSampleOnly", "The full demo package is restricted to opted-in new tenants.");
+          await this.seedDemo(operation, state, token);
         } else if (step.key === "analytics") {
           await new AnalyticsProvisioner(this.repo, this.azure, this.fabric).ensure(tenant.Id, token);
         }
@@ -410,7 +505,7 @@ export class TenantProvisioner {
       if (step) step.status = "failed";
       const tenant = await this.repo.tenant(operation.TenantId);
       const denied = error instanceof AppError && ["Upstream400", "Upstream401", "Upstream403", "Upstream404", "Upstream409", "Upstream429", "ProvisioningIdentityUnavailable"].includes(error.code);
-      const setup = state.kind !== "sample" ? state : undefined;
+      const setup = state.kind !== "sample" && state.kind !== "demo" ? state : undefined;
       if (setup && step?.key === "identity" && !tenant.EmbeddingAppObjectId && setup.identityRequested) {
         if (denied) setup.identityRequested = false; else setup.recoveryRequired = true;
       }
@@ -418,21 +513,41 @@ export class TenantProvisioner {
       if (setup && step?.key === "workspace" && !tenant.WorkspaceId && setup.workspaceRequested) {
         if (denied) setup.workspaceRequested = false; else setup.recoveryRequired = true;
       }
-      if (step?.key === "sample" && state.sample?.requested && !state.sample.importId) {
+      if (state.kind !== "demo" && step?.key === "sample" && state.sample?.requested && !state.sample.importId) {
         const notSubmitted = error instanceof AppError && ["SampleUnavailable", "IdentityUnavailable", "MissingIdentity",
           "KeyVaultUnavailable", "LocalSecretsUnavailable", "MissingWorkspace", "ProtectedManagementResource"].includes(error.code);
         if (denied || notSubmitted) state.sample.requested = false; else state.recoveryRequired = true;
       }
-      if (error instanceof AppError && error.code === "RecoveryRequired") state.recoveryRequired = true;
+      if (error instanceof AppError && ["RecoveryRequired", "DemoImportRecoveryRequired"].includes(error.code)) state.recoveryRequired = true;
       const message = (error instanceof AppError ? error.message : "Provisioning could not finish. Check service permissions and retry; completed resources were preserved.").slice(0, 1500);
       if (step) step.message = message;
       await this.save(operation, state, "Failed", message);
       if (setup) await this.repo.db.query("UPDATE app.Tenants SET Status='NeedsConfiguration',LastIssue=@issue WHERE Id=@id",
         { id: operation.TenantId, issue: message.slice(0, 500) });
-      await this.repo.audit({ Id: operation.ActorId, TenantId: null }, setup ? "TenantSetup" : "AddSampleReport", operation.Id, "Failed", operation.TenantId);
+      await this.repo.audit({ Id: operation.ActorId, TenantId: null },
+        setup ? "TenantSetup" : state.kind === "demo" ? "InstallDemoPackage" : "AddSampleReport", operation.Id, "Failed", operation.TenantId);
     } finally { finished = true; clearInterval(heartbeat); this.lostLeases.delete(id); }
   }
-  private async seedSample(operation: Operation, state: OperationState) {
+  private async seedDemo(operation: Operation, state: State | DemoState, token: string) {
+    const tenant = await this.repo.tenant(operation.TenantId);
+    const pinnedWorkspace = state.kind === "demo" ? state.workspaceId : state.demoWorkspaceId;
+    requireCondition(tenant.WorkspaceId && (!pinnedWorkspace || sameId(pinnedWorkspace, tenant.WorkspaceId)),
+      409, "DemoTenantChanged", "The demo tenant workspace changed. Review the saved operation before continuing.");
+    const assets = await this.demoAssets();
+    if (state.kind !== "demo") { state.demoWorkspaceId = tenant.WorkspaceId; await this.save(operation, state); }
+    const workspace = await this.fabric.operator<Workspace>(token, `/groups/${tenant.WorkspaceId}`);
+    requireCondition(sameId(workspace.id, tenant.WorkspaceId) && sameId(workspace.capacityId, state.capacityId),
+      409, "DemoCapacityUnverified", "The tenant capacity changed after verification. Review its assignment before continuing.");
+    assertNotManagementResource(workspace.capacityId, this.azure.config.ManagementCapacityId);
+    await this.fabric.cacheCapacityBinding(tenant, workspace, token, true);
+    await new DemoSamplePackage(this.repo, this.azure, this.fabric).provision(tenant.Id, assets, async message => {
+      requireCondition(!this.lostLeases.has(operation.Id), 409, "LeaseLost", "The provisioning lease was lost.");
+      if (state.kind === "demo") await this.authorizeDemo(operation, state);
+      state.steps.find(step => step.key === "demo")!.message = message;
+      await this.save(operation, state);
+    });
+  }
+  private async seedSample(operation: Operation, state: State | SampleState) {
     if (state.kind === "sample") await this.authorizeSample(operation, state);
     if (state.sample?.published) return;
     state.sample ??= {};

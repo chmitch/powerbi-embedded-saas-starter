@@ -17,7 +17,7 @@ interface RemoteModel {
   id: string; name: string; isEffectiveIdentityRequired?: boolean; isEffectiveIdentityRolesRequired?: boolean;
   upstreamDatasets?: unknown[];
 }
-export interface Check { key: string; status: "pass" | "fail" | "unknown" | "not-tested"; message: string }
+export interface Check { key: string; status: "pass" | "fail" | "unknown"; message: string }
 export interface SampleImport {
   id: string; importState?: string; reports?: { id: string }[]; datasets?: { id: string }[];
 }
@@ -27,8 +27,8 @@ export class FabricService {
   constructor(private repo: Repository, private azure: AzureServices, recovery?: CapacityRecovery) {
     this.recovery = recovery ?? new CapacityRecovery(azure);
   }
-  async cacheCapacityBinding(tenant: Tenant, workspace: Workspace, token: string) {
-    if (!this.azure.config.AutoResumeCapacities) return;
+  async cacheCapacityBinding(tenant: Tenant, workspace: Workspace, token: string, required = false) {
+    if (!this.azure.config.AutoResumeCapacities && !required) return;
     requireCondition(sameId(workspace.id, tenant.WorkspaceId), 409, "WorkspaceChanged", "The workspace does not match the tenant.");
     await this.repo.setCapacityBinding(tenant, null);
     if (!workspace.capacityId) return;

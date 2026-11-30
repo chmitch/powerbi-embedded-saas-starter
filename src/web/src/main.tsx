@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   api, setCsrf, permissions, type Session,
@@ -9,6 +9,7 @@ import { TenantSample } from "./tenant-sample";
 import { Reports, type ReportsHandle } from "./reports";
 import { Icon } from "./icons";
 import { InsightsPage } from "./insights";
+import { FirstRunAnalyticsNotice } from "./first-run";
 import "./style.css";
 
 function PermissionPicker({ value, onChange }: { value: number; onChange: (value: number) => void }) {
@@ -61,6 +62,7 @@ function App() {
       <button onClick={() => void signOut()} title="Sign out"><Icon name="logout" /><span className="compact-label">Sign out</span></button></>}</div></header>
     <main aria-busy={busy}>{error && <div role="alert" className="error">{error}</div>}
       {notice && <div role="status" className="notice">{notice}</div>}
+      {session && <FirstRunAnalyticsNotice setup={session.analyticsSetup} />}
       {!session ? <section><p>{error ? "Application services could not be reached." : "Connecting to application services..."}</p>
         <small>Capacity startup, when enabled, can take a few minutes.</small>
         {error && <div className="actions"><button disabled={busy} onClick={() => {

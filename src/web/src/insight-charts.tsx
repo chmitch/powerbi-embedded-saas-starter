@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { lineSegments } from "./insight-chart-data";
 
 const number = (value: number) => value.toLocaleString(undefined, { maximumFractionDigits: 2 });

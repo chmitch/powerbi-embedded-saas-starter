@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type SetupOperation } from "./api";
 
 export function TenantSample({ tenantId, version, busy, run }: {

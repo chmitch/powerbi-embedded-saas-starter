@@ -30,6 +30,9 @@ foreach ($command in @('az','node','npm')) {
 if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot 'samples\Store Sales.pbix') -PathType Leaf)) {
     throw 'Restore samples\Store Sales.pbix before packaging the application.'
 }
+if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot 'samples\demo\LICENSE') -PathType Leaf)) {
+    throw 'Restore samples\demo, including the six reviewed PBIX files and LICENSE, before packaging the application.'
+}
 if (Test-Path -LiteralPath $ConfigurationPath) {
     $previous=Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json -AsHashtable
     Assert-DeploymentConfiguration $previous $names
@@ -183,6 +186,7 @@ try {
     Copy-Item -LiteralPath 'src\web\dist' -Destination (Join-Path $package 'src\web') -Recurse
     New-Item -ItemType Directory -Path (Join-Path $package 'samples') | Out-Null
     Copy-Item -LiteralPath 'samples\Store Sales.pbix' -Destination (Join-Path $package 'samples')
+    Copy-Item -LiteralPath 'samples\demo' -Destination (Join-Path $package 'samples') -Recurse
     Push-Location $package
     try {
         & npm ci --omit=dev --ignore-scripts --os=linux --cpu=x64 --no-fund --no-audit

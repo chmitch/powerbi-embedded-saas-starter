@@ -150,6 +150,20 @@ it("rejects stale workspace mappings without resuming the old capacity and recor
   await test.service.cacheCapacityBinding(test.tenant, { id: test.tenant.WorkspaceId!, name: "Fixture", capacityId }, "fixture-token");
   assert.deepEqual(test.bindings, [null, { capacityId, resourceId }]);
 });
+it("verifies full-demo capacity mappings even when automatic resume is off without enabling it or waking compute", async () => {
+  const test = tenantFixture();
+  test.azure.config.AutoResumeCapacities = false;
+  const workspace = { id: test.tenant.WorkspaceId!, name: "Fixture", capacityId };
+  await test.service.cacheCapacityBinding(test.tenant, workspace, "fixture-token");
+  assert.deepEqual(test.calls, []); assert.deepEqual(test.bindings, []);
+  await test.service.cacheCapacityBinding(test.tenant, workspace, "fixture-token", true);
+  assert.deepEqual(test.calls, ["GET"]);
+  assert.deepEqual(test.bindings, [null, { capacityId, resourceId }]);
+  assert.equal(test.azure.config.AutoResumeCapacities, false);
+  await assert.rejects(test.service.cacheCapacityBinding(test.tenant, { ...workspace, id: "foreign-workspace" }, "fixture-token", true),
+    { code: "WorkspaceChanged" });
+  assert.deepEqual(test.calls, ["GET"]);
+});
 it("rechecks authorization after a foreground capacity resume before issuing any new token", async () => {
   for (const creating of [false, true]) for (const forced of [false, true]) for (const revokeMembership of [false, true]) {
     const test = tenantFixture();

@@ -144,6 +144,10 @@ function Test-MockedLocalProvisioning {
                     foreach ($required in @('src/server/dist/index.js','src/server/dist/deployment-secrets.js','src/web/dist/index.html','node_modules/fixture/index.js','samples/Store Sales.pbix')) {
                         if ($entries -notcontains $required) { throw "Production ZIP missing $required." }
                     }
+                    foreach ($asset in @('Competitive Marketing Analysis.pbix','Store Sales.pbix','Revenue Opportunities.pbix',
+                        'Corporate Spend.pbix','Employee Hiring and History.pbix','Regional Sales Sample.pbix','LICENSE')) {
+                        if ($entries -notcontains "samples/demo/$asset") { throw "Production ZIP missing demo asset $asset." }
+                    }
                     if (@($entries | Where-Object { $_ -match '(configuration|secrets)\.json|(^|/)\.env$' }).Count) { throw 'Local configuration entered the ZIP.' }
                 } finally { $zip.Dispose() }
                 $state.Deployments++; @{}; break
@@ -311,6 +315,23 @@ function Test-MockedLocalProvisioning {
             $config.App.ManagementWorkspaceId -ne $state.Workspace.id -or $config.Deployment.DatabaseProvider -ne 'FabricSql' -or
             $state.App.displayName -ne 'pbitest-pbiembedded-auth' -or
             $config.App.ResourceNamePrefix -ne 'pbitest-pbiembedded' -or $config.Deployment.NamingVersion -ne 2) { throw 'Provisioning did not use the generated namespace consistently.' }
+        $analyticsPins=@{
+            AgentWorkspaceId='abababab-abab-4bab-8bab-abababababab'
+            AnalyticsReaderGroupId='bcbcbcbc-bcbc-4cbc-8cbc-bcbcbcbcbcbc'
+            AnalyticsReaderGroupName='pbitest-pbiembedded-analytics-readers'
+            AnalyticsEndpointId='cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
+            AnalyticsSqlServer='unit-test.datawarehouse.fabric.microsoft.com'
+            AnalyticsSqlDatabase='pbitest-pbiembedded-configdb'
+        }
+        $withAnalytics=@{ App=@{} + $config.App; Deployment=@{} + $config.Deployment }
+        foreach ($key in $analyticsPins.Keys) { $withAnalytics.App[$key]=$analyticsPins[$key] }
+        Save-SafeConfiguration $file $withAnalytics
+        $null=& "$PSScriptRoot\Initialize-Local.ps1" @parameters 6>&1
+        $reinitialized=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($key in $analyticsPins.Keys) {
+            if ($reinitialized.App[$key] -cne $analyticsPins[$key]) { throw "Initialization discarded the existing $key pin." }
+        }
+        Save-SafeConfiguration $file $config
         Save-SafeConfiguration $file @{ App=@{}; Deployment=@{ Suffix='legacy'; NamePrefix='pbitest' } }
         $calls=$state.AzureCalls
         $legacyRejected=$false
@@ -381,6 +402,11 @@ function Test-MockedLocalProvisioning {
         Set-Content -LiteralPath (Join-Path $fixture 'src\web\dist\index.html') -Value '<!doctype html>'
         $null=New-Item -ItemType Directory -Path (Join-Path $fixture 'samples')
         Set-Content -LiteralPath (Join-Path $fixture 'samples\Store Sales.pbix') -Value 'test-only sample packaging fixture'
+        $null=New-Item -ItemType Directory -Path (Join-Path $fixture 'samples\demo')
+        foreach ($asset in @('Competitive Marketing Analysis.pbix','Store Sales.pbix','Revenue Opportunities.pbix',
+            'Corporate Spend.pbix','Employee Hiring and History.pbix','Regional Sales Sample.pbix','LICENSE')) {
+            Set-Content -LiteralPath (Join-Path $fixture "samples\demo\$asset") -Value 'test-only demo packaging fixture'
+        }
         $npmMock={
             $global:LASTEXITCODE=if ($state.NpmFailure) { 1 } else { 0 }
             if ($args -contains '--omit=dev') {
@@ -550,5 +576,92 @@ function Test-MockedLocalProvisioning {
     }
 }
 Test-MockedLocalProvisioning
+
+function Test-MockedAnalyticsProvisioning {
+    $state=@{ Migrated=$false; Commands=@(); FailMigration=$false }
+    $names=Get-DeploymentNames -NamePrefix pbitest
+    $directory=Join-Path ([IO.Path]::GetTempPath()) "pbi-analytics-test-$([Guid]::NewGuid().ToString('N'))"
+    $file=Join-Path $directory 'configuration.json'
+    $app=@{
+        DirectoryTenantId='11111111-1111-4111-8111-111111111111'
+        SubscriptionId='22222222-2222-4222-8222-222222222222'
+        ManagementWorkspaceId='33333333-3333-4333-8333-333333333333'
+        ManagementCapacityId='44444444-4444-4444-8444-444444444444'
+        SqlServer='unit-test.database.fabric.microsoft.com'; SqlDatabase='configdb'
+        AgentWorkspaceId='55555555-5555-4555-8555-555555555555'
+        AnalyticsReaderGroupId='66666666-6666-4666-8666-666666666666'
+        AnalyticsReaderGroupName=$names.AnalyticsReaderGroupName
+        AnalyticsEndpointId='77777777-7777-4777-8777-777777777777'
+    }
+    $deployment=@{} + $names
+    $deployment.DatabaseProvider='FabricSql'
+    $deployment.Remove('ProvisioningIdentityName')
+    $restMock={
+        param($Uri,$Method,$Headers,$ContentType,$Body,$ErrorAction)
+        if ($Method -ne 'GET') { throw 'Pinned empty analytics setup should make no service writes.' }
+        switch -Wildcard ($Uri) {
+            'https://api.fabric.microsoft.com/v1/capacities' { return @{value=@(@{id=$app.ManagementCapacityId;state='Active'})} }
+            "https://api.fabric.microsoft.com/v1/workspaces/$($app.ManagementWorkspaceId)" { return @{capacityId=$app.ManagementCapacityId} }
+            "https://api.fabric.microsoft.com/v1/workspaces/$($app.AgentWorkspaceId)" {
+                return @{id=$app.AgentWorkspaceId;displayName=$names.AgentWorkspaceName;capacityId=$app.ManagementCapacityId;
+                    description="Data agents for $($names.BaseName); no management database or customer reports."}
+            }
+            'https://graph.microsoft.com/v1.0/groups/*' {
+                return @{securityEnabled=$true;displayName=$names.AnalyticsReaderGroupName;
+                    description="Tenant analytics connection permission for $($names.BaseName); share database Read only."}
+            }
+            '*/connectionString' { return @{connectionString='unit-test.datawarehouse.fabric.microsoft.com'} }
+            '*/sqlEndpoints/*' { return @{displayName=$names.SqlDatabaseName} }
+            '*/roleAssignments' { return @{value=@()} }
+        }
+        throw 'Unexpected analytics service request.'
+    }.GetNewClosure()
+    $azMock={
+        $global:LASTEXITCODE=0
+        if ($args[0] -eq 'account' -and $args[1] -eq 'show') {
+            return (@{id=$app.SubscriptionId;tenantId=$app.DirectoryTenantId} | ConvertTo-Json -Compress)
+        }
+        if ($args[0] -eq 'account' -and $args[1] -eq 'get-access-token') {
+            return '{"accessToken":"unit-test-only-not-a-real-token"}'
+        }
+        throw 'Unexpected analytics Azure command.'
+    }.GetNewClosure()
+    $nodeMock={
+        $global:LASTEXITCODE=0
+        if ($args -contains '--migrate') {
+            $state.Commands+='migrate'
+            if ($state.FailMigration) { $global:LASTEXITCODE=1 } else { $state.Migrated=$true }
+        } elseif ($args -contains '--analytics-inventory') {
+            if (-not $state.Migrated) { throw 'Tenant inventory ran before migrations.' }
+            $state.Commands+='inventory'
+            return '[]'
+        } elseif ($args -contains '--setup-analytics') {
+            $state.Commands+='security'
+        } else { throw 'Unexpected analytics Node command.' }
+    }.GetNewClosure()
+    Set-Item Function:az $azMock
+    Set-Item Function:node $nodeMock
+    Set-Item Function:Invoke-RestMethod $restMock
+    $oldConfig=$env:PBIEMBEDDED_CONFIG; $oldNodeEnv=$env:NODE_ENV
+    try {
+        Save-SafeConfiguration $file @{App=$app;Deployment=$deployment}
+        $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file 6>&1
+        if (($state.Commands -join ',') -ne 'migrate,inventory,security') { throw 'Fresh analytics setup did not initialize schema before inventory/security.' }
+        $state.Commands=@()
+        $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file -ResourcesOnly 6>&1
+        if (($state.Commands -join ',') -ne 'inventory') { throw 'ResourcesOnly unexpectedly applied migrations or endpoint security.' }
+        $state.Commands=@(); $state.Migrated=$false; $state.FailMigration=$true
+        $rejected=$false
+        try { $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file 6>&1 } catch { $rejected=$true }
+        if (-not $rejected -or ($state.Commands -join ',') -ne 'migrate') { throw 'Failed migrations did not stop analytics inventory/security.' }
+        if ($env:PBIEMBEDDED_CONFIG -ne $oldConfig -or $env:NODE_ENV -ne $oldNodeEnv) { throw 'Analytics setup changed the caller environment.' }
+    } finally {
+        $env:PBIEMBEDDED_CONFIG=$oldConfig; $env:NODE_ENV=$oldNodeEnv
+        $global:LASTEXITCODE=0
+        Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory }
+    }
+}
+Test-MockedAnalyticsProvisioning
 Write-Output 'Mocked clean-start deployment, reruns, Azure-only secret bootstrap, obsolete local-IP rule removal, NSP enforcement, grants, packaging, health failures, and Fabric SQL/local-secret checks passed; no Azure requests were made.'
 

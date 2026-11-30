@@ -103,8 +103,9 @@ See [development validation](development.md#validation-by-change).
 
 Compare `src\server\src\migrations.ts` with `app.SchemaVersions` in the actual
 management SQL database. Initial render tracking needs migration 4; request
-tracking/insights need migration 5. Check current source rather than assuming that
-5 will always be latest. Analytics principal mapping requires migration 6.
+tracking/platform insights need migration 5, and analytics principal mapping
+requires migration 6. Check every migration in the current source, not just
+the minimum version associated with one feature.
 Ordinary server startup and application-only ZIP
 publication do **not** migrate SQL.
 
@@ -120,7 +121,8 @@ checkout in a unique, explicitly resolved temporary directory. Include:
 
 - Root `package.json` and `package-lock.json`, and both workspace manifests.
 - Compiled `src\server\dist` and `src\web\dist`.
-- Fixed backend asset `samples\Store Sales.pbix`.
+- Fixed backend asset `samples\Store Sales.pbix` and all six PBIX files plus
+  `LICENSE` under `samples\demo` for opted-in full-demo tenant provisioning.
 - Lockfile-restored **Linux/x64 production dependencies**, not copied Windows modules.
 
 The following builds the archive only; it performs no Azure deployment:
@@ -143,6 +145,7 @@ Copy-Item -LiteralPath 'src\web\package.json' -Destination (Join-Path $package '
 Copy-Item -LiteralPath 'src\server\dist' -Destination (Join-Path $package 'src\server') -Recurse
 Copy-Item -LiteralPath 'src\web\dist' -Destination (Join-Path $package 'src\web') -Recurse
 Copy-Item -LiteralPath 'samples\Store Sales.pbix' -Destination (Join-Path $package 'samples')
+Copy-Item -LiteralPath 'samples\demo' -Destination (Join-Path $package 'samples') -Recurse
 Push-Location $package
 try {
     npm ci --omit=dev --ignore-scripts --os=linux --cpu=x64 --no-fund --no-audit
@@ -161,8 +164,7 @@ foreach ($file in $applicationFiles) {
 [IO.Compression.ZipFile]::CreateFromDirectory($package, $zip, [IO.Compression.CompressionLevel]::Fastest, $false)
 ```
 
-Keep imports sequential; concurrent local module loading has produced loader
-races unrelated to the running app. Fail on missing build/sample assets. Check
+Fail on missing build/sample assets. Check
 the archive layout, and record SHA256 hashes of application files for comparison
 after publication (`$expectedHashes` stays in memory); do not include
 configuration, credentials or cloud logs.
@@ -305,11 +307,11 @@ replication** and retry the same setup after propagation. Never substitute empty
 tables or an unfiltered view. Existing changed/disabled predicates fail closed
 and require explicit review rather than automatic policy replacement.
 
-Tenant Insights requires the updated `analytics` views (including request/render
-history fields and GUID casts) before code publication. In an environment whose
+Tenant Insights requires the `analytics` views defined in `analytics-security.ts`,
+including request/render history fields and GUID casts. In an environment whose
 resources and mappings are already initialized, run the built server's
 `--setup-analytics` mode with the external configuration and approved SQL setup
-identity; no new migration is needed for this view update. The existing enabled
+identity after checking migration compatibility. The existing enabled
 policy is validated, not replaced. Tenant queries then use the tenant principal
 and database RLS, without tenant predicates or shared-identity fallback.
 Replication lag can delay inventory/telemetry visibility. Platform aggregates

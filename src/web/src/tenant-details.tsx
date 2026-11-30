@@ -24,7 +24,9 @@ export function TenantDetails({ version, run, busy, namespace, administrators, t
   const [sku, setSku] = useState("F2");
   const [billing, setBilling] = useState(false);
   const [replaceAdministrator, setReplaceAdministrator] = useState(false);
-  const [includeSample, setIncludeSample] = useState(false);
+  const [samplePackage, setSamplePackage] = useState("none");
+  const [confirmDemo, setConfirmDemo] = useState(false);
+  const demoRequest = useRef<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   const request = useRef<{ payload: string; id: string } | null>(null);
   const mounted = useRef(true);
@@ -76,7 +78,7 @@ export function TenantDetails({ version, run, busy, namespace, administrators, t
             const value = await api<TenantSettings>(`/api/admin/tenants/${tenantId}/settings`);
             if (!disposed && selectedRef.current === tenantId) applySettings(value);
             await loadLists();
-          }, "Tenant is ready. All selected setup steps are complete.");
+          }, next.kind === "demo" ? "Full demo package installed." : "Tenant is ready. All selected setup steps are complete.");
         } else {
           setOperation(next);
           if (next.status !== "Running") await loadLists();
@@ -93,7 +95,8 @@ export function TenantDetails({ version, run, busy, namespace, administrators, t
     const currentTenant = selected;
     const administratorUpn = !selected || upn.trim().toLowerCase() !== settings?.administratorUpn?.toLowerCase() ? upn.trim() : "";
     const body = { name: workspaceName.trim(), ...(administratorUpn ? { administratorUpn } : {}), replaceAdministrator,
-      ...(!currentTenant && includeSample ? { includeSample: true } : {}),
+      ...(!currentTenant && samplePackage === "single" ? { includeSample: true } : {}),
+      ...(!currentTenant && samplePackage === "full" ? { includeDemoPackage: true } : {}),
       capacity: capacityMode === "new" ? { mode: "new", sku, confirmBilling: billing } : { mode: "existing", id: capacityId } };
     const payload = JSON.stringify({ tenantId: currentTenant, ...body });
     if (request.current?.payload !== payload) request.current = { payload, id: crypto.randomUUID() };
@@ -160,17 +163,55 @@ export function TenantDetails({ version, run, busy, namespace, administrators, t
           </div>
           {capacityMode === "new" && <label className="warning"><input type="checkbox" checked={billing} required
             onChange={event => setBilling(event.target.checked)} />I authorize creating a billable {sku} Fabric capacity. It remains billable if a later setup step fails.</label>}
-          {!editing && <label><input name="includeSample" type="checkbox" checked={includeSample}
-            onChange={event => setIncludeSample(event.target.checked)} />Include sample
-            <small>Import and publish the bundled Store Sales report and semantic model. The initial tenant admin can view and author the sample; other users still need permission grants.</small></label>}
+          {!editing && <label>Sample data (optional)<select name="samplePackage" value={samplePackage}
+            onChange={event => setSamplePackage(event.target.value)} aria-describedby="sample-package-description">
+            <option value="none">None - start with an empty workspace</option>
+            <option value="single">Single Store Sales report and model</option>
+            <option value="full">Full demo package - reports, users and usage history</option>
+          </select>
+            <small id="sample-package-description">{samplePackage === "full" ?
+              "Import and publish six Microsoft sample reports and models, add 15 fictional application users, a secured navigation hierarchy and 3,000 synthetic report requests over 90 days with linked renders. History references these real reports; it is not actual capacity consumption or billing. Fictional users cannot sign in. The initial admin receives demo-folder viewing access and can manage its permissions. Requires active customer capacity in the configured Azure resource group. Imports may take several minutes." :
+              samplePackage === "single" ?
+                "Import and publish the bundled Store Sales report and semantic model. The initial tenant admin can view and author the sample; other users still need permission grants." :
+                "No sample reports, fictional users or synthetic history will be created. You can install the full demo package later from Tenant Details."}</small></label>}
           {editing && <p>Saving reuses this tenant's workspace and service principal. Capacity changes can affect availability; existing reports and permissions are preserved.</p>}
           <button className="primary" type="submit">{editing ? "Save and verify settings" : "Provision tenant"}</button>
           <small className="setup-hint">Service-principal creation, workspace access, capacity assignment and readiness checks are automatic. You may reopen the tenant to view progress.</small>
         </fieldset>
       </form>
+      {settings?.demoPackage && <div className="technical">
+        <h3>Demo sample package</h3>
+        <p>Install six Microsoft sample reports and models, 15 fictional application users, a secured navigation
+          hierarchy and permissions, and 90 days of synthetic usage (3,000 requests with linked renders).
+          This is demonstration usage, not real capacity consumption or billing. Fictional users cannot sign in.</p>
+        <p>Uses this tenant's existing workspace and identity. Existing non-demo users, content, permissions and
+          history are preserved. No capacity is created, reassigned or resumed. Requires active customer
+          capacity in the configured Azure resource group. Current tenant administrators receive demo-folder View access.</p>
+        {settings.demoPackage.installed ? <p className="notice">The full demo package is already installed. It will not be reseeded or republished.</p> :
+          !settings.demoPackage.operation && <>
+            <label className="warning"><input type="checkbox" checked={confirmDemo} disabled={disabled || settings.tenant.Status !== "Ready"}
+              onChange={event => setConfirmDemo(event.target.checked)} />I authorize adding and publishing the full demo package
+              in {settings.tenant.Name}'s existing workspace.</label>
+            <button type="button" disabled={disabled || !confirmDemo || settings.tenant.Status !== "Ready" || !settings.tenant.WorkspaceId}
+              onClick={() => void run(async () => {
+                demoRequest.current ??= crypto.randomUUID();
+                const result = await api<SetupOperation>(`/api/admin/tenants/${selected}/demo`, "POST", {
+                  requestId: demoRequest.current, confirmWorkspaceId: settings.tenant.WorkspaceId, confirmDemoData: true,
+                });
+                if (!mounted.current || selectedRef.current !== selected) return;
+                setOperation(result); setConfirmDemo(false);
+              }, "Demo installation accepted. Progress updates automatically below.")}>Install full demo package</button>
+            {settings.tenant.Status !== "Ready" && <small>Complete tenant configuration before installing the demo package.</small>}
+          </>}
+        {settings.demoPackage.operation && <button type="button" disabled={busy || loading}
+          onClick={() => setOperation(settings.demoPackage!.operation)}>View demo package progress</button>}
+      </div>}
       {operation && <div className="setup-progress" aria-live="polite">
-        <div className="section-title"><h3>{operation.status === "Succeeded" ? "Tenant ready" :
-          operation.status === "Running" ? "Setting up your tenant" : operation.status === "Interrupted" ? "Setup interrupted" : "Setup needs attention"}</h3>
+        <div className="section-title"><h3>{operation.kind === "demo" ?
+          operation.status === "Succeeded" ? "Demo package installed" : operation.status === "Running" ? "Installing demo package" :
+            operation.status === "Interrupted" ? "Demo installation interrupted" : "Demo installation needs attention" :
+          operation.status === "Succeeded" ? "Tenant ready" : operation.status === "Running" ? "Setting up your tenant" :
+            operation.status === "Interrupted" ? "Setup interrupted" : "Setup needs attention"}</h3>
           <span className={`badge ${operation.status === "Succeeded" ? "pass" : operation.status === "Running" ? "unknown" : "fail"}`}>{operation.status}</span></div>
         <ol>{operation.steps.map(step => <li key={step.key} className={step.status}>
           <strong>{step.label}</strong><span className="step-status">{step.status}</span>
@@ -180,7 +221,7 @@ export function TenantDetails({ version, run, busy, namespace, administrators, t
         {operation.recoveryRequired && <p className="warning">Resource creation or sample import requires manual recovery. Inspect Entra/Fabric and reconcile the existing resource/import before continuing. Automatic recreation is blocked.</p>}
         {operation.canRetry && <button disabled={busy} onClick={() => void run(async () => {
           setOperation(await api<SetupOperation>(`/api/admin/operations/${operation.id}/retry`, "POST"));
-        }, "Resuming setup from its saved checkpoints.")}>Retry unfinished steps</button>}
+        }, operation.kind === "demo" ? "Resuming demo installation from its saved checkpoints." : "Resuming setup from its saved checkpoints.")}>Retry unfinished steps</button>}
       </div>}
       {settings && <div className="technical"><h3>Tenant facts</h3>
         <dl><dt>Tenant ID</dt><dd>{settings.tenant.Id}</dd>

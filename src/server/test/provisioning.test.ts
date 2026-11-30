@@ -9,6 +9,7 @@ import { AppError } from "../src/errors.js";
 import { FabricService, type Workspace } from "../src/fabric.js";
 import { Repository } from "../src/repository.js";
 import { setupSchema, TenantProvisioner } from "../src/provisioning.js";
+import { DemoSamplePackage, loadDemoSampleAssets } from "../src/demo-samples.js";
 
 type Operation = Awaited<ReturnType<TenantProvisioner["operation"]>>;
 const ids = { directory: randomUUID(), admin: randomUUID(), operator: randomUUID(), capacity: randomUUID(),
@@ -24,8 +25,9 @@ const member = (tenantId: string | null, objectId = ids.admin, admin = false, pe
   ({ ...actor, Id: randomUUID(), ObjectId: objectId, TenantId: tenantId, IsPlatformAdmin: false,
     IsTenantAdmin: admin, DefaultPermissions: permissions });
 
-function fixture(options: { wait?: () => Promise<unknown>; pollLimit?: number } = {}) {
+function fixture(options: { wait?: () => Promise<unknown>; pollLimit?: number; demoAssets?: typeof loadDemoSampleAssets } = {}) {
   const tenants = new Map<string, Tenant>(), operations = new Map<string, Operation>(), users: User[] = [];
+  const settings = new Map<string, string>();
   const sql: { text: string; params: Params }[] = [], tasks: (() => Promise<void>)[] = [];
   const content: ContentItem[] = [], nodes: { Id: string; TenantId: string; ContentItemId?: string }[] = [];
   const state = {
@@ -51,8 +53,11 @@ function fixture(options: { wait?: () => Promise<unknown>; pollLimit?: number } 
     if (q.startsWith("SELECT") && q.includes("FROM app.ProvisioningOperations")) {
       const rows = [...operations.values()].filter(o => q.includes("TenantId=@id") ? equal(o.TenantId, p.id) : equal(o.Id, p.id))
         .filter(o => !q.includes("Status='Running'") || o.Status === "Running")
-        .filter(o => !q.includes("JSON_VALUE") || JSON.parse(o.StateJson).kind === "sample" ||
-          JSON.parse(o.RequestJson).includeSample === true);
+        .filter(o => !q.includes("JSON_VALUE") ||
+          q.includes("'sample'") && JSON.parse(o.StateJson).kind === "sample" ||
+          q.includes("'demo'") && JSON.parse(o.StateJson).kind === "demo" ||
+          q.includes("'$.includeSample'") && JSON.parse(o.RequestJson).includeSample === true ||
+          q.includes("'$.includeDemoPackage'") && JSON.parse(o.RequestJson).includeDemoPackage === true);
       return structuredClone(q.includes("TOP(1)") ? rows.slice(-1) : rows);
     }
     if (q.startsWith("UPDATE app.ProvisioningOperations")) {
@@ -125,6 +130,10 @@ function fixture(options: { wait?: () => Promise<unknown>; pollLimit?: number } 
       if (p.issue) tenant.LastIssue = String(p.issue); else if (q.includes("LastIssue=NULL")) tenant.LastIssue = null;
       return [];
     }
+    if (q.startsWith("SELECT") && q.includes("FROM app.Settings"))
+      return settings.has(String(p.name)) ? [{ Value: settings.get(String(p.name))! }] : [];
+    if (q.startsWith("SELECT") && q.includes("FROM app.Users") && q.includes("WHERE Id=@id"))
+      return structuredClone([users.find(user => equal(user.Id, p.id)) ?? (equal(p.id, actor.Id) ? actor : undefined)].filter(Boolean));
     if (q.startsWith("SELECT") && q.includes("FROM app.Users")) return structuredClone(users.filter(user =>
       q.includes("ObjectId=@objectId") ? equal(user.ObjectId, p.objectId) && equal(user.DirectoryId, p.directoryId) :
         equal(user.TenantId, p.tenantId)));
@@ -235,14 +244,14 @@ function fixture(options: { wait?: () => Promise<unknown>; pollLimit?: number } 
   });
   const service = new TenantProvisioner(repo, azure, fabric, async () => {
     state.waits++; await options.wait?.();
-  }, options.pollLimit ?? 8);
+  }, options.pollLimit ?? 8, options.demoAssets);
   const worker = service.execute.bind(service);
   service.execute = async (id, token) => { tasks.push(() => worker(id, token)); };
   const input = (capacity: "existing" | "new" = "existing") => setupSchema.parse({
     requestId: randomUUID(), name: "Customer workspace", administratorUpn: "admin@contoso.com",
     capacity: capacity === "new" ? { mode: "new", sku: "F2", confirmBilling: true } : { mode: "existing", id: ids.capacity },
   });
-  return { service, repo, azure, fabric, worker, state, tenants, operations, users, workspaces, content, nodes, sql, input,
+  return { service, repo, azure, fabric, worker, state, tenants, operations, users, workspaces, content, nodes, settings, sql, input,
     drain: async () => { while (tasks.length) await tasks.shift()!(); } };
 }
 
@@ -263,7 +272,152 @@ it("provisions identity, billable capacity, workspace, access and admin in order
   assert.ok(!JSON.stringify([...f.operations.values()]).includes("server-only"));
   assert.equal(f.sql.filter(q => q.text.startsWith("INSERT app.Tenants")).length, 1);
   assert.equal(f.state.sampleUploads, 0); assert.equal(f.state.syncs, 0);
-  assert.ok(!result.steps.some(step => step.key === "sample"));
+  assert.ok(!result.steps.some(step => step.key === "sample" || step.key === "demo"));
+});
+
+it("installs the full package into an existing tenant once without replaying setup, changing readiness or granting the platform operator content access", async context => {
+  const f = fixture();
+  const setup = await f.service.start(f.input(), actor, "operator@contoso.com", "operator-token"); await f.drain();
+  f.workspaces.get(ids.workspace)!.isOnDedicatedCapacity = true;
+  const before = { state: structuredClone(f.state), users: structuredClone(f.users), tenant: structuredClone(f.tenants.get(setup.tenantId)) };
+  let installs = 0;
+  context.mock.method(f.fabric, "cacheCapacityBinding", async (_tenant, workspace, _token, required) => {
+    assert.equal(workspace.capacityId, ids.capacity); assert.equal(required, true);
+  });
+  context.mock.method(DemoSamplePackage.prototype, "provision", async (id, assets, progress) => {
+    assert.equal(id, setup.tenantId); assert.equal(assets.size, 6);
+    await progress("Importing sample 3 of 6: Revenue Opportunities.");
+    installs++;
+  });
+  const id = randomUUID();
+  await assert.rejects(f.service.addDemoPackage(setup.tenantId, actor, "operator-token", setup.id, ids.workspace),
+    { code: "RequestIdConflict" });
+  const demo = await f.service.addDemoPackage(setup.tenantId, actor, "operator-token", id, ids.workspace);
+  assert.equal(demo.kind, "demo"); assert.equal(demo.status, "Running");
+  assert.deepEqual(demo.steps.map(step => step.key), ["demo"]);
+  assert.equal((await f.service.addDemoPackage(setup.tenantId, actor, "operator-token", id, ids.workspace)).id, id);
+  assert.equal((await f.service.addDemoPackage(setup.tenantId, actor, "operator-token", randomUUID(), ids.workspace)).id, id);
+  await f.drain();
+  assert.equal(f.service.view(await f.service.operation(id)).status, "Succeeded"); assert.equal(installs, 1);
+  assert.deepEqual(f.tenants.get(setup.tenantId), before.tenant);
+  assert.deepEqual(f.users, before.users);
+  for (const key of ["identityCreations", "workspaceCreations", "capacityCreations", "assignments", "grantWrites", "readinessCalls", "sampleUploads"] as const)
+    assert.equal(f.state[key], before.state[key]);
+  assert.equal((await f.service.addSample(f.users[0]!, randomUUID())).id, id);
+  assert.equal((await f.service.addDemoPackage(setup.tenantId, actor, "operator-token", randomUUID(), ids.workspace)).id, id);
+  await f.drain(); assert.equal(installs, 1);
+  assert.ok(f.sql.some(q => q.text.startsWith("INSERT app.Audit") && q.params.action === "InstallDemoPackage"));
+});
+
+it("preflights existing-tenant demo requests and rejects non-platform actors, workspace overrides, competing operations and CLI-installed packages", async () => {
+  const f = fixture();
+  const setup = await f.service.start(f.input(), actor, "operator@contoso.com", "token"); await f.drain();
+  f.workspaces.get(ids.workspace)!.isOnDedicatedCapacity = true;
+  const add = () => f.service.addDemoPackage(setup.tenantId, actor, "token", randomUUID(), ids.workspace);
+  await assert.rejects(f.service.addDemoPackage(setup.tenantId, f.users[0]!, "token", randomUUID(), ids.workspace),
+    { code: "PlatformAdminRequired" });
+  await assert.rejects(f.service.addDemoPackage(setup.tenantId, actor, "token", randomUUID(), randomUUID()),
+    { code: "DemoTenantChanged" });
+  f.tenants.get(setup.tenantId)!.Status = "NeedsConfiguration";
+  await assert.rejects(add(), { code: "TenantNotReady" });
+  f.tenants.get(setup.tenantId)!.Status = "Ready";
+  f.operations.get(setup.id)!.Status = "Running";
+  await assert.rejects(add(), { code: "SetupInProgress" });
+  f.operations.get(setup.id)!.Status = "Succeeded";
+  f.settings.set(`DemoSamplesBound:v1:${setup.tenantId.toLowerCase()}`, "{}");
+  await assert.rejects(add(), { code: "DemoAlreadyInstalled" });
+  assert.equal(f.operations.size, 1);
+  assert.equal((await f.service.settings(setup.tenantId, "token")).demoPackage.installed, true);
+  f.settings.clear();
+  const unavailable = new TenantProvisioner(f.repo, f.azure, f.fabric, undefined, undefined,
+    async () => { throw new AppError(503, "DemoSamplesUnavailable", "Missing package."); });
+  await assert.rejects(unavailable.addDemoPackage(setup.tenantId, actor, "token", randomUUID(), ids.workspace), { code: "DemoSamplesUnavailable" });
+  assert.equal(f.operations.size, 1);
+});
+
+it("retries only existing demo work as its original authorized operator and leaves a working tenant ready after failure", async context => {
+  const f = fixture();
+  const setup = await f.service.start(f.input(), actor, "operator@contoso.com", "token"); await f.drain();
+  f.workspaces.get(ids.workspace)!.isOnDedicatedCapacity = true;
+  context.mock.method(f.fabric, "cacheCapacityBinding", async () => {});
+  let fail = true, attempts = 0;
+  context.mock.method(DemoSamplePackage.prototype, "provision", async (_id, _assets, progress) => {
+    attempts++; await progress("Observing the saved import.");
+    if (fail) throw new AppError(503, "Upstream503", "Import pending.");
+  });
+  const demo = await f.service.addDemoPackage(setup.tenantId, actor, "token", randomUUID(), ids.workspace); await f.drain();
+  assert.equal(f.service.view(await f.service.operation(demo.id)).status, "Failed");
+  assert.equal(f.tenants.get(setup.tenantId)!.Status, "Ready");
+  assert.equal(f.tenants.get(setup.tenantId)!.LastIssue, null);
+  await assert.rejects(f.service.retry(demo.id, { ...actor, Id: randomUUID() }, "token"), { code: "OriginalOperatorRequired" });
+  f.users.push({ ...actor, IsPlatformAdmin: false });
+  await assert.rejects(f.service.retry(demo.id, actor, "token"), { code: "PlatformAdminRequired" });
+  f.users.pop();
+  const tenant = f.tenants.get(setup.tenantId)!;
+  tenant.WorkspaceId = randomUUID();
+  await assert.rejects(f.service.retry(demo.id, actor, "token"), { code: "DemoTenantChanged" });
+  tenant.WorkspaceId = ids.workspace;
+  fail = false; await f.service.retry(demo.id, actor, "token"); await f.drain();
+  assert.equal(attempts, 2); assert.equal(f.service.view(await f.service.operation(demo.id)).status, "Succeeded");
+  assert.equal(f.state.identityCreations, 1); assert.equal(f.state.workspaceCreations, 1); assert.equal(f.state.assignments, 1);
+});
+
+it("requires a mutually exclusive, new-tenant full-package opt-in and preflights assets before any writes", async () => {
+  const f = fixture({ demoAssets: async () => { throw new AppError(503, "DemoSamplesUnavailable", "Missing demo assets."); } });
+  assert.equal(setupSchema.safeParse({ ...f.input(), includeSample: true, includeDemoPackage: true }).success, false);
+  assert.equal(setupSchema.safeParse({ ...f.input(), includeDemoPackage: "yes" }).success, false);
+  await assert.rejects(f.service.start({ ...f.input(), includeDemoPackage: true }, actor, "operator@contoso.com", "token"),
+    { code: "DemoSamplesUnavailable" });
+  assert.equal(f.tenants.size, 0); assert.equal(f.operations.size, 0);
+  assert.ok(!f.sql.some(q => q.text.startsWith("INSERT") || q.text.startsWith("UPDATE")));
+  assert.equal(f.state.identityCreations + f.state.workspaceCreations + f.state.capacityCreations, 0);
+  const setup = await f.service.start(f.input(), actor, "operator@contoso.com", "token"); await f.drain();
+  await assert.rejects(f.service.start({ ...f.input(), includeDemoPackage: true }, actor, "operator@contoso.com", "token", setup.tenantId),
+    { code: "NewTenantSampleOnly" });
+});
+
+it("runs only the full package after readiness and resumes it without recreating infrastructure or adding a second Store Sales", async context => {
+  const f = fixture(), input = { ...f.input(), includeDemoPackage: true };
+  f.azure.config.AutoResumeCapacities = false;
+  let installs = 0, mappings = 0, fail = true;
+  context.mock.method(f.fabric, "cacheCapacityBinding", async (tenant, workspace, token, required) => {
+    assert.equal(tenant.WorkspaceId, ids.workspace); assert.equal(workspace.capacityId, ids.capacity);
+    assert.equal(token, "operator-token"); assert.equal(required, true); mappings++;
+  });
+  context.mock.method(DemoSamplePackage.prototype, "provision", async (tenantId, assets, progress) => {
+    assert.equal(f.tenants.get(tenantId)!.WorkspaceId, ids.workspace);
+    assert.equal(assets.size, 6); assert.ok(f.state.readinessCalls > 1); assert.ok(mappings > 0);
+    await progress("Importing sample 2 of 6: Store Sales.");
+    installs++;
+    if (fail) throw new AppError(409, "ProvisioningTimeout", "Import pending; observe saved import on retry.");
+  });
+  const setup = await f.service.start(input, actor, "operator@contoso.com", "operator-token");
+  assert.equal((await f.service.start(input, actor, "operator@contoso.com", "operator-token")).id, setup.id);
+  await f.drain();
+  const failed = f.service.view(await f.service.operation(setup.id));
+  assert.equal(failed.status, "Failed"); assert.equal(failed.canRetry, true);
+  assert.ok(!failed.steps.some(step => step.key === "sample"));
+  assert.ok(f.sql.some(q => String(q.params.state).includes("Importing sample 2 of 6")));
+  fail = false;
+  await f.service.retry(setup.id, actor, "operator-token"); await f.drain();
+  assert.equal(f.service.view(await f.service.operation(setup.id)).status, "Succeeded");
+  assert.equal(installs, 2); assert.equal(f.state.identityCreations, 1); assert.equal(f.state.workspaceCreations, 1);
+  assert.equal(f.state.sampleUploads, 0); assert.equal(f.state.assignments, 1);
+  assert.equal(f.azure.config.AutoResumeCapacities, false);
+  assert.equal((await f.service.addSample(f.users[0]!, randomUUID())).id, setup.id);
+  await f.drain(); assert.equal(f.state.sampleUploads, 0);
+});
+
+it("blocks automatic setup retries when the full package reports an ambiguous upload", async context => {
+  const f = fixture();
+  context.mock.method(f.fabric, "cacheCapacityBinding", async () => {});
+  context.mock.method(DemoSamplePackage.prototype, "provision", async () => {
+    throw new AppError(409, "DemoImportRecoveryRequired", "Inspect and pin the existing import before continuing.");
+  });
+  const setup = await f.service.start({ ...f.input(), includeDemoPackage: true }, actor, "operator@contoso.com", "token");
+  await f.drain();
+  assert.equal(f.service.view(await f.service.operation(setup.id)).recoveryRequired, true);
+  await assert.rejects(f.service.retry(setup.id, actor, "token"), { code: "CannotRetry" });
 });
 
 it("seeds an opted-in new tenant, synchronizes metadata/navigation and publishes only the returned sample artifacts", async () => {

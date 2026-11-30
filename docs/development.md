@@ -49,6 +49,7 @@ configured linter, or CI workflow.
 | `src\web\src` | React report experience, platform/tenant administration and native insights |
 | `scripts` | Initialization, full Azure provisioning/deployment, mocked regressions, diagrams |
 | `samples\Store Sales.pbix` | Fixed backend-only sample for setup/tenant-admin import |
+| `samples\demo` | Six verified Microsoft PBIX files and license for the optional sample-data package |
 | `docs` | Developer/operator/admin guides, generated diagrams and icon attribution |
 
 The [architecture component map](../ARCHITECTURE.md#code-and-component-map)
@@ -115,29 +116,58 @@ node --import tsx --test .\src\server\test\authorization.test.ts .\src\server\te
 | Documentation only | Local link/anchor checks; parse changed command examples without executing cloud writes |
 
 Test names above are files under `src\server\test` with `.test.ts` suffix.
-Run `npm run check` and build when source/bundle behavior changes. Tests use
+Run `npm run check` and build when source/bundle behavior changes. Both workspaces
+reject unused locals and parameters during type checking. Tests use
 fixtures/mocks; the PowerShell suite exercises parsing, path guards, dry runs,
 packaging, consent/NSP failures and health gates **without provisioning Azure**.
 
 ## Synthetic demonstration data
 
-The optional **sample-data package** is a post-deployment, operator-managed
-workflow for explicitly selected demonstration tenants. It is off by default:
-neither `Deploy.ps1` nor application startup installs it, and there is no
-deployment switch for this package yet. It is separate from the single bundled
-`samples\Store Sales.pbix` used by onboarding and the tenant-admin sample action.
+The optional **sample-data package** is selectable in **Platform admin > Add
+Tenant > Sample data > Full demo package**, or **Tenant Details > Demo sample
+package > Install full demo package** for an existing ready tenant. It is off by default: neither
+`Deploy.ps1` nor application startup installs data. The normal ZIP includes the
+private backend assets so guided new-tenant provisioning can install them.
+It is mutually exclusive with the single `samples\Store Sales.pbix` option
+used by onboarding and the tenant-admin sample action. Existing demonstration
+tenants can still use the explicitly approved operator CLI workflow below.
 
 | Component | Purpose |
 | --- | --- |
 | `src\server\src\demo-data.ts` | Seed/preview/remove the metadata-only fictional users, reports, permissions and usage |
-| `scripts\Download-DemoSamples.ps1` | Download the six pinned Microsoft PBIX files and license into an external asset directory |
+| `samples\demo` | Repository-local copies of the six pinned Microsoft PBIX files and their MIT license |
 | `src\server\src\demo-samples.ts` | Import the verified local files, convert the existing synthetic seed and optionally grant admin view access |
 
-For a fresh demonstration tenant, create/configure the tenant normally, seed the
-metadata and synthetic usage first, then optionally convert it to real reports.
-Both stages require their own approved database/workspace writes. Existing real
-users, reports, models and usage are preserved. The package does not create
-Entra users, buy capacity or alter tenant membership/administrator roles.
+Guided setup preflights all six local hashes/license before tenant/resource
+creation, waits for runtime readiness, seeds metadata and synthetic usage, then
+imports the real reports and binds the history. `includeDemoPackage: true` is
+new-tenant only and cannot be combined with `includeSample: true`. No client path,
+URL or destination override is accepted. A dedicated setup step publishes each
+import's progress. It uses the same SQL manifests, ownership checks and import
+journals as the CLI; a committed package marker lets a retried final setup
+checkpoint preserve subsequent admin edits. The initial admin gets demo-folder
+view access, not an ACL bypass.
+
+Existing-tenant installation instead uses the platform-only
+`POST /api/admin/tenants/:id/demo` with an idempotency UUID, the confirmed
+server-saved workspace ID and literal `confirmDemoData: true`. A `kind: demo`
+operation contains only the demo step; the existing SQL operation lease and
+running-tenant constraint coordinate it with setup and tenant-admin samples.
+The worker rechecks platform authority and tenant scope, pins current capacity,
+and uses the same importer without replaying infrastructure or changing
+readiness. Settings expose installed/operation metadata for the Tenant Details
+action, including packages from guided setup and CLI conversion. A committed
+package is not reseeded or republished.
+
+For the CLI workflow, configure the selected tenant normally, seed metadata
+first, then optionally convert it to real reports. Both stages require approved
+database/workspace writes. Existing real users, reports, models and usage are
+preserved. The package does not create Entra users or alter real membership/admin
+roles. Guided infrastructure setup still buys capacity only through its separate
+billing confirmation. The package itself never buys, resizes or assigns compute.
+Guided demo import verifies its current active customer capacity against ARM
+inside the configured resource group, even when automatic resume is disabled;
+recording that binding does not enable automatic resume or authorize waking it.
 
 ### Metadata-only seed
 
@@ -180,12 +210,12 @@ for that workspace/root, while they remain unpublished metadata-only examples.
 It does not exempt real reports merely because their names start with `[DEMO]`.
 Older deployments without this safeguard mark fake reports deleted; upgrade
 before restoring their flags. This tool is not an application startup seed or a
-production workload generator, and is not yet integrated into deployment.
+production workload generator. Guided full-package setup calls the same seeder.
 
 ### Real reports for synthetic telemetry
 
-`demo-samples` is a separately approved operator package, not an automatic
-deployment step. It imports six new demo-scoped PBIX files into each selected
+`demo-samples` is reused by opted-in guided setup and the separately approved
+operator CLI, not an automatic deployment step. It imports six demo-scoped PBIX files into each selected
 tenant workspace, without overwriting its existing Store Sales or other real
 content.
 
@@ -197,17 +227,20 @@ The package pins revision
 [`bcc573acd49faeea262c1398e80a34e72d0f4679`](https://github.com/microsoft/powerbi-desktop-samples/tree/bcc573acd49faeea262c1398e80a34e72d0f4679/new-power-bi-service-samples),
 not the moving `main` branch, and checks every PBIX against its SHA-256 value in
 `demo-samples.ts`. Retain the accompanying
-[MIT license and Microsoft copyright notice](https://github.com/microsoft/powerbi-desktop-samples/blob/bcc573acd49faeea262c1398e80a34e72d0f4679/LICENSE)
+[MIT license and Microsoft copyright notice](../samples/demo/LICENSE)
 when copying or distributing the sample files.
 
-`Download-DemoSamples.ps1` retrieves the files from that pinned GitHub revision.
-The importer subsequently reads verified **local copies**; it does not fetch
-GitHub during workspace import. Keep all six PBIX files and `LICENSE` together
-in an approved directory outside the checkout, such as
-`<external-environment-directory>\sample-assets`. These external assets are not
-committed to this repository or included in the normal App Service deployment
-ZIP. An offline operator run requires those files to have been downloaded or
-copied beforehand; offline refers only to acquisition, not Fabric/SQL access.
+All six PBIX files and `LICENSE` are bundled in `samples\demo`. The importer
+reads and checksum-verifies these **local copies**; there is no downloader or
+GitHub access during workspace import. Changes to or removal of the upstream
+repository do not affect the bundled files. The original onboarding asset at
+`samples\Store Sales.pbix` is preserved separately.
+
+All six files and `LICENSE` are included in the normal App Service ZIP under
+`samples\demo`, outside the public frontend directory. For an approved Azure-side
+operator run, pass that private asset directory to the importer.
+Acquiring the samples requires no network access after checkout; importing still
+requires Fabric/SQL/Key Vault connectivity and authorization.
 
 #### Conversion and operation
 
@@ -231,8 +264,8 @@ Microsoft's supplied data; the usage history is still fabricated.
 
 ```powershell
 npm run build --workspace @pbi/server
-.\scripts\Download-DemoSamples.ps1 -Destination '<absolute-external-asset-directory>'
-node .\src\server\dist\demo-samples.js --apply '<absolute-asset-directory>' '<tenant-id-1>' '<tenant-id-2>' --grant-admin-view
+$sampleAssets = (Resolve-Path -LiteralPath '.\samples\demo').Path
+node .\src\server\dist\demo-samples.js --apply $sampleAssets '<tenant-id-1>' '<tenant-id-2>' --grant-admin-view
 ```
 
 Run with the approved external configuration and SQL/Fabric/Key Vault identities.
@@ -292,7 +325,10 @@ claiming cross-service rollback.
   never progress or terminal state; delegated tokens remain in memory. Sample
   retry rules include superseded failed setup and ambiguous uploads: read the
   full [sample contract](../ARCHITECTURE.md#optional-demo-sample-seeding) before
-  changing them. Do not republish artifacts edited after completion.
+  changing them. Do not republish artifacts edited after completion. Tenant creation
+  uses `POST /api/admin/tenants`; configuration/capacity assignment uses
+  `POST /api/admin/tenants/:id/setup`. New capacity creation belongs to those
+  checkpointed operations, not a separate standalone capacity-create endpoint.
 - **Readiness:** checks inspect saved settings, not unsaved form drafts. Unknown
   diagnostics and generic 403s are not proof of a missing workspace role. Verify
   the actual tenant principal; targeted repairs inspect existing membership and

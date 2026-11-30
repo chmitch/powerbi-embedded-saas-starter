@@ -92,6 +92,7 @@ $previousConfig=$env:PBIEMBEDDED_CONFIG; $previousNodeEnv=$env:NODE_ENV
 Push-Location $script:RepositoryRoot
 try {
     $env:PBIEMBEDDED_CONFIG=$ConfigurationPath; $env:NODE_ENV='development'
+    if (-not $ResourcesOnly) { Invoke-NodeCommand @('src/server/dist/index.js','--migrate') }
     $inventory=& node .\src\server\dist\index.js --analytics-inventory
     if ($LASTEXITCODE -ne 0) { throw 'Build current server source and verify pinned SQL connectivity before setup.' }
     $tenants=@(($inventory -join "`n") | ConvertFrom-Json)
@@ -145,7 +146,6 @@ try {
         if (-not $confirmedMember) { throw 'Reader-group membership is not confirmed. Retry after propagation.' }
     }
     if (-not $ResourcesOnly) {
-        Invoke-NodeCommand @('src/server/dist/index.js','--migrate')
         Invoke-NodeCommand @('src/server/dist/index.js','--setup-analytics')
     }
 } finally {

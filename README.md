@@ -10,7 +10,8 @@ privileged Fabric APIs directly.
 The application supports:
 
 - Platform administration: create/adopt tenant workspaces, appoint tenant admins,
-  optionally seed new tenants with a bundled sample report/model, and create,
+  optionally seed new tenants with a single sample or the full demo package,
+  install the full demo package into existing tenants, and create,
   assign, resize, pause, resume, or delete customer Fabric capacities. Bulk pause
   and resume target only capacities currently assigned to registered tenants.
 - Tenant administration: register existing Entra users, synchronize and publish
@@ -32,11 +33,14 @@ The application supports:
   capacity, reused tenant principals, and curated SQL analytics endpoint views
   protected by principal-to-tenant RLS. This prepares a data source; it does not
   publish a data agent or implement chat.
-- Optional operator-managed [sample-data package](docs/development.md#synthetic-demonstration-data):
-  fictional users, permissions and usage history, with an optional conversion to
+- Optional [sample-data package](docs/development.md#synthetic-demonstration-data),
+  selectable during new-tenant provisioning: fictional users, permissions and
+  90 days of synthetic report usage history aligned to
   six real [Microsoft sample reports/models](https://github.com/microsoft/powerbi-desktop-samples/tree/main/new-power-bi-service-samples).
-  This is separate from the bundled Store Sales onboarding sample and is not
-  automatically installed by deployment or application startup.
+  Verified PBIX copies and their license are bundled in `samples\demo`, separate
+  from the Store Sales onboarding sample. They are not automatically installed
+  into tenants by deployment or application startup. Operator CLI workflows
+  remain available for explicitly approved existing demonstration tenants.
 
 [Setup](#setup) | [Azure deployment](#deploy-to-azure) |
 [Tenant onboarding](#first-sign-in-and-tenant-onboarding) |
@@ -179,11 +183,16 @@ All ARM resources target one resource group in **West US 3** by default.
 Fabric workspaces/SQL items and Entra objects are outside ARM resource-group scope.
 No customer report capacity is purchased during application deployment.
 
-To populate an explicitly selected demonstration tenant, follow the
+To populate a new demonstration tenant, select **Sample data > Full demo package**
+in **Add Tenant** after deployment. For an existing ready tenant, open **Tenant
+Details > Demo sample package**, confirm the installation, and select **Install
+full demo package**. This uses the existing workspace without rerunning setup.
+The
 [sample-data package runbook](docs/development.md#synthetic-demonstration-data)
-after deployment. It documents the sample source/license, verified external
-PBIX downloads, synthetic-history conversion and cleanup limits. The six-file
-package is not included in the normal App Service deployment ZIP.
+documents the source/license, synthetic-history conversion, operator CLI and
+cleanup limits. The six PBIX files and license in `samples\demo` are included as
+private backend assets in the App Service ZIP; packaging does not install demo
+data into any tenant.
 
 ```powershell
 az login --tenant "<directory-id>"
@@ -275,7 +284,7 @@ never bypass retention. No teardown script is included.
 | Role | Owns | Does not receive automatically |
 | --- | --- | --- |
 | **Platform admin** | Tenant creation/adoption, customer capacity, tenant service-principal/workspace setup, and tenant-admin appointments | Customer report access or tenant content/user management |
-| **Tenant admin** | Their tenant's user registration, permission grants, content review/publication, folders and report labels | Platform/capacity control, authority to appoint admins, or external Fabric publishing rights |
+| **Tenant admin** | Their tenant's user registration, additional-admin appointments for registered members, permission grants, content review/publication, folders and report labels | Platform/capacity control, primary-admin replacement/revocation, or external Fabric publishing rights |
 
 Creating a tenant is a backend-orchestrated flow: validate/register setup,
 prepare the tenant app/service principal and credential, prepare/select capacity,
@@ -329,14 +338,25 @@ compute is paused. Health checks and background jobs never wake capacities.
    workforce user who ran initialization is recorded as `BootstrapObjectId`.
    Only that configured identity can select **Complete setup** under
    **Initial administration**.
+   When analytics is configured, a highlighted first-run notice appears before
+   sign-in and on the initial administration screen. It links to the management
+   workspace and identifies the actual analytics-reader group for **SQL database
+   item Read-only sharing**, with all additional permissions unchecked and no
+   management-workspace membership. Complete this in Fabric; **Complete setup**
+   does not grant or verify the permission. The notice disappears after bootstrap.
 2. Bootstrap creates a platform-only administrator, without tenant membership,
    report access, or a customer workspace. In **Platform admin > Add Tenant**, provision a
    tenant using a workspace name, exact administrator UPN, and either an active
    existing customer capacity or a newly purchased capacity with billing approval.
    Existing workspaces can also be explicitly adopted.
-   For a demo, select **Include sample** to import and automatically publish the
-   bundled Store Sales report and semantic model. The initial admin can use them
-   through their root permissions; other users still require grants.
+   **Sample data** defaults to **None**. Choose **Single Store Sales report and
+   model** for the original onboarding sample, or **Full demo package** for six
+   reports/models, 15 fictional application users, secured navigation/permissions
+   and 3,000 synthetic report requests over 90 days with linked renders.
+   These are not real user accounts, capacity consumption or billing history.
+   Full-demo imports require active customer capacity in the configured Azure
+   resource group. The initial admin receives view access to its demo folder and
+   can manage permissions; platform-only admins do not gain report access.
 3. Wait for **Tenant ready**. The backend creates/reuses the tenant identity,
    workspace, grants, assignment, and administrator before verifying access.
    Separate tenant workspaces may share one customer capacity. The protected
@@ -468,7 +488,7 @@ workflow. The development guide explains focused tests and browser verification.
 | `src\server\test` | Focused backend and embedding-contract tests |
 | `src\web\src` | React report experience and separate admin consoles |
 | `scripts` | Local setup, Azure deployment, mocked regressions and diagram generation |
-| `samples` | Bundled demo PBIX for optional initial setup or tenant-admin sample addition |
+| `samples` | Fixed Store Sales onboarding PBIX and the optional six-report package in `samples\demo`, with its license |
 | `docs` | Development/operations/admin guides, architecture diagrams and icon attribution |
 | `.github\copilot-instructions.md` | Compact mandatory guardrails and task-based reading map |
 
@@ -479,9 +499,10 @@ No repository license has been selected.
 
 ## Known limitations
 
-Administrator insights and initial request-attempt tracking require schema
-migration 5 (render history was added in migration 4). Apply migrations before
-publishing incompatible code; application-only ZIP deployment does not migrate SQL.
+Initial render history requires migration 4; request-attempt tracking and
+platform insights require migration 5. Tenant analytics principal mapping
+requires migration 6. Check the current migrations before publishing incompatible
+code; application-only ZIP deployment does not migrate SQL.
 See the [explicit migration procedure](docs/operations.md#explicit-database-migration).
 Tracking is best-effort and durations are client-reported, not billing-grade.
 Failed/abandoned attempts before request tracking was enabled cannot be recovered.

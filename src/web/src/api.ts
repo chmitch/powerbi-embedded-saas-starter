@@ -4,6 +4,7 @@ export interface User {
 }
 export interface Session {
   configured: boolean; csrf: string; bootstrapComplete: boolean; canBootstrap: boolean; resourceNamePrefix: string;
+  analyticsSetup: { managementWorkspaceId: string; readerGroupName: string } | null;
   identity: { name: string; username: string } | null; user: User | null;
 }
 export interface Tenant {
@@ -41,6 +42,7 @@ export interface CapacityPolicyStatus {
 }
 export interface Check { key: string; status: string; message: string }
 export interface SetupOperation {
+  kind?: "setup" | "sample" | "demo";
   id: string; tenantId: string; status: "Running" | "Interrupted" | "Succeeded" | "Failed";
   steps: { key: string; label: string; status: "pending" | "running" | "done" | "failed"; message?: string }[];
   error: string | null; canRetry: boolean; recoveryRequired: boolean;
@@ -48,6 +50,7 @@ export interface SetupOperation {
 export interface TenantSettings {
   tenant: Tenant; workspace: Workspace | null; workspaceIssue: string | null; administratorUpn: string | null;
   administrators: { Id: string; ObjectId: string; DisplayName: string }[]; operation: SetupOperation | null;
+  demoPackage?: { installed: boolean; operation: SetupOperation | null };
 }
 export interface EmbedConfiguration {
   id?: string; datasetId?: string; embedUrl: string; accessToken: string;

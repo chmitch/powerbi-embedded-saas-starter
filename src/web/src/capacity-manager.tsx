@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type ArmCapacity, type CapacityInventory, type CapacityResult, type Tenant, type TenantCapacity } from "./api";
 import { CapacityPolicySettings } from "./capacity-policy";
 

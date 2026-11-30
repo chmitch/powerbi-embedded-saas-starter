@@ -73,6 +73,13 @@
 - Fixed sample seeding uses `samples\Store Sales.pbix` with the tenant principal,
   pinned workspace/import ID and atomic publication checkpoint. Tenant sample
   operations must not replay platform setup or overwrite later admin edits.
+- Full demo provisioning is an explicit opt-in (mutually exclusive with the single
+  sample during new-tenant setup), with a separate confirmed platform-only
+  existing-tenant action that must not replay setup or change tenant readiness. Use
+  the checksum-pinned `samples\demo` assets/license and existing demo manifests,
+  import journals and conversion transaction. Never replay unknown uploads,
+  reseed converted data, or invent real capacity consumption/billing history.
+  Verified capacity mapping for imports does not enable automatic resume.
 - Capacity changes verify current assignments and shared impact, exclude protected
   management resources, audit results, and never automatically replay writes.
 - Automatic resume is an explicit persisted billing opt-in, not a schedule.

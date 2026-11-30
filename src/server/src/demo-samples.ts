@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import { remoteJson, AzureServices } from "./azure.js";
 import { Repository } from "./repository.js";
@@ -10,8 +10,8 @@ import { config } from "./config.js";
 import { Database } from "./db.js";
 import type { ContentItem, Grant, NavigationNode, Tenant, User } from "./domain.js";
 import { assertNotManagementResource, effectivePermissions, Permission, sameId } from "./domain.js";
-import { requireCondition } from "./errors.js";
-import { assertDemoDataUnchanged, buildDemoData, demoFields, demoId, demoMarkerName, demoSource, type DemoData } from "./demo-data.js";
+import { AppError, requireCondition } from "./errors.js";
+import { assertDemoDataUnchanged, buildDemoData, demoFields, demoId, demoMarkerName, demoSource, manageDemoData, type DemoData } from "./demo-data.js";
 
 export const demoSampleRevision = "bcc573acd49faeea262c1398e80a34e72d0f4679";
 export const demoSampleCatalog = [
@@ -46,6 +46,24 @@ export function validateSampleAsset(sample: { sha256: string }, bytes: Uint8Arra
   requireCondition(bytes.length > 0 && bytes.length <= 64 * 1024 * 1024 &&
     createHash("sha256").update(bytes).digest("hex") === sample.sha256, 409, "DemoSampleAssetChanged",
   "The sample bytes do not match the pinned, reviewed Microsoft sample.");
+}
+
+export async function loadDemoSampleAssets(directory = fileURLToPath(new URL("../../../samples/demo/", import.meta.url))) {
+  const assets = new Map<string, Uint8Array>();
+  try {
+    const license = await readFile(path.join(directory, "LICENSE"), "utf8");
+    requireCondition(license.includes("MIT License") && license.includes("Copyright (c) Microsoft Corporation"),
+      503, "DemoSamplesUnavailable", "Restore the Microsoft MIT license in samples/demo/LICENSE.");
+    for (const sample of demoSampleCatalog) {
+      const name = `${sample.title}.pbix`, bytes = await readFile(path.join(directory, name));
+      validateSampleAsset(sample, bytes);
+      assets.set(name, bytes);
+    }
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(503, "DemoSamplesUnavailable", "Restore all six bundled PBIX files and LICENSE in samples/demo before selecting the full demo package.");
+  }
+  return assets;
 }
 
 export function consolidateDemoData(original: DemoData, bindings: SampleBinding[], adminIds: string[]): DemoData {
@@ -203,13 +221,34 @@ export class DemoSamplePackage {
     throw new Error("Existing capacity resume remains pending. Inspect before retrying; no second resume was submitted.");
   }
 
-  async apply(tenantId: string, assets: Map<string, Uint8Array>, grantAdmins: boolean, resumeCapacity = false) {
+  async provision(tenantId: string, assets: Map<string, Uint8Array>, progress: (message: string) => Promise<void>) {
+    const tenant = await this.repo.tenant(tenantId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    requireCondition(tenant.WorkspaceId, 409, "DemoTenantNotReady", "Use an existing tenant workspace.");
+    const [completed] = await this.repo.db.read<{ Value: string }>("SELECT Value FROM app.Settings WHERE Name=@name",
+      { name: demoSamplesBoundName(tenant.Id) });
+    if (completed) {
+      z.object({ revision: z.literal(demoSampleRevision), reports: z.literal(6), models: z.literal(6) }).parse(JSON.parse(completed.Value));
+      const [marker] = await this.repo.db.read<{ Value: string }>("SELECT Value FROM app.Settings WHERE Name=@name",
+        { name: demoMarkerName(tenant.Id) });
+      requireCondition(marker && sameId(JSON.parse(marker.Value).workspaceId, tenant.WorkspaceId),
+        409, "DemoTenantChanged", "The completed demo package belongs to a different workspace.");
+      // Publication committed before the setup checkpoint: preserve any subsequent administrator edits.
+      return;
+    }
+    await progress("Seeding 15 fictional users, permissions and 90 days of synthetic report usage.");
+    await manageDemoData(this.repo.db, [tenant.Id], "apply");
+    await this.apply(tenant.Id, assets, true, false, progress);
+  }
+
+  async apply(tenantId: string, assets: Map<string, Uint8Array>, grantAdmins: boolean, resumeCapacity = false,
+    progress?: (message: string) => Promise<void>) {
     const tenant = await this.repo.tenant(tenantId);
     assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
     requireCondition(tenant.WorkspaceId, 409, "DemoTenantNotReady", "Use an existing tenant workspace.");
     for (const sample of demoSampleCatalog) {
       const asset = assets.get(`${sample.title}.pbix`);
-      requireCondition(asset, 409, "DemoSampleMissing", "Download every pinned sample before starting workspace writes.");
+      requireCondition(asset, 409, "DemoSampleMissing", "Provide every bundled sample file before starting workspace writes.");
       validateSampleAsset(sample, asset);
     }
     const owner = randomUUID(), leaseName = itemName(tenant.Id, "lease");
@@ -240,10 +279,12 @@ export class DemoSamplePackage {
     await this.ensureCapacity(tenant, resumeCapacity);
     const states = new Map<string, State>();
     for (const sample of demoSampleCatalog) {
+      await progress?.(`Importing sample ${states.size + 1} of ${demoSampleCatalog.length}: ${sample.title}.`);
       console.log(JSON.stringify({ tenantId: tenant.Id, sample: sample.title, phase: "import" }));
       states.set(sample.key, await this.imported(tenant, sample, assets.get(`${sample.title}.pbix`)!, owner));
     }
 
+    await progress?.("Synchronizing the six reports and models, permissions and synthetic history.");
     await this.fabric.sync(tenant.Id);
     const content = await this.repo.content(tenant.Id), security = await this.repo.security(tenant.Id);
     const bindings: SampleBinding[] = demoSampleCatalog.map(sample => {
@@ -363,8 +404,7 @@ async function main() {
   requireCondition(tenantIds.length > 0 && new Set(tenantIds.map(id => id.toLowerCase())).size === tenantIds.length,
     400, "DemoSampleTenants", "Specify distinct tenant IDs explicitly.");
   tenantIds.forEach(id => z.uuid().parse(id));
-  const assets = new Map<string, Uint8Array>();
-  for (const sample of demoSampleCatalog) assets.set(`${sample.title}.pbix`, await readFile(path.join(directory, `${sample.title}.pbix`)));
+  const assets = await loadDemoSampleAssets(directory);
   const azure = new AzureServices(config), db = new Database(azure), repo = new Repository(db);
   const packageService = new DemoSamplePackage(repo, azure, new FabricService(repo, azure));
   try {

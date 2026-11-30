@@ -1,5 +1,3 @@
-import React from "react";
-
 const paths = {
   reports: <><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M7 16v-4m5 4V8m5 8v-6" /></>,
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,

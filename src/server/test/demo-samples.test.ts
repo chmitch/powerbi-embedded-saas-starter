@@ -2,9 +2,10 @@ import { it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { buildDemoData, manageDemoData } from "../src/demo-data.js";
-import { consolidateDemoData, demoSampleCatalog, demoSampleRevision, DemoSamplePackage, validateSampleAsset,
+import { consolidateDemoData, demoSampleCatalog, demoSampleRevision, DemoSamplePackage, loadDemoSampleAssets, validateSampleAsset,
   type SampleBinding } from "../src/demo-samples.js";
 import { effectivePermissions, Permission, type Grant, type NavigationNode, type User, type Tenant } from "../src/domain.js";
 import type { Repository } from "../src/repository.js";
@@ -14,6 +15,67 @@ import type { Database, Params } from "../src/db.js";
 
 const tenantId = randomUUID(), workspaceId = randomUUID();
 const original = buildDemoData(tenantId, workspaceId, randomUUID(), new Date("2026-11-24T18:00:00Z"));
+it("bundles all six reviewed PBIX files and their Microsoft MIT license without downloading", async () => {
+  const directory = new URL("../../../samples/demo/", import.meta.url);
+  const assets = await loadDemoSampleAssets();
+  assert.equal(assets.size, 6);
+  const license = await readFile(new URL("LICENSE", directory), "utf8");
+  assert.match(license, /MIT License/);
+  assert.match(license, /Copyright \(c\) Microsoft Corporation/);
+  assert.match(license, /Permission is hereby granted, free of charge/);
+});
+
+it("fails clearly when a deployed full-package asset directory is unavailable", async () => {
+  await assert.rejects(loadDemoSampleAssets(fileURLToPath(new URL("./missing-demo-assets/", import.meta.url))),
+    { code: "DemoSamplesUnavailable" });
+});
+
+it("seeds full-package history before delegating the same tenant/assets to the journaled importer without capacity-resume consent", async context => {
+  const statements: { text: string; params: Params }[] = [], progress: string[] = [];
+  const rootId = randomUUID(), assets = new Map<string, Uint8Array>();
+  const repo = {
+    tenant: async (id: string) => { assert.equal(id, tenantId); return { Id: tenantId, WorkspaceId: workspaceId }; },
+    db: { read: async () => [],
+      transaction: async work => work({ query: async (text: string, params: Params) => {
+        statements.push({ text, params });
+        if (text.startsWith("SELECT t.Id")) return [{ Id: tenantId, WorkspaceId: workspaceId, RootId: rootId }];
+        return [];
+      } }) },
+  } as unknown as Repository;
+  const packageService = new DemoSamplePackage(repo, { config: {} } as AzureServices, {} as FabricService);
+  let imports = 0;
+  context.mock.method(packageService, "apply", async (id, receivedAssets, grantAdmins, resume, reportProgress) => {
+    assert.equal(id, tenantId); assert.equal(receivedAssets, assets);
+    assert.equal(grantAdmins, true); assert.equal(resume, false); assert.ok(reportProgress);
+    assert.ok(statements.some(q => q.text.startsWith("INSERT app.Settings") && String(q.params.name).startsWith("DemoData:")));
+    const userInsert = statements.find(q => q.text.startsWith("INSERT app.Users"))!;
+    const users = JSON.parse(String(userInsert.params.data)).users as User[];
+    assert.ok(users.every(user => user.TenantId === tenantId && !user.IsPlatformAdmin && !user.IsTenantAdmin));
+    imports++;
+    return { tenantId, existing: false, reports: 6, models: 6, requests: 3000, renders: 2700, adminViewGrants: 1 };
+  });
+  await packageService.provision(tenantId, assets, async message => { progress.push(message); });
+  assert.equal(imports, 1); assert.ok(progress[0]!.includes("synthetic report usage"));
+});
+
+it("recognizes committed full-package publication on setup retry without reseeding, reimporting or overwriting later edits", async context => {
+  let currentWorkspace = workspaceId;
+  const repo = {
+    tenant: async () => ({ Id: tenantId, WorkspaceId: currentWorkspace }),
+    db: {
+      read: async (_text: string, params: Params) => [{ Value: JSON.stringify(
+        String(params.name).startsWith("DemoSamplesBound:") ? { revision: demoSampleRevision, reports: 6, models: 6 } :
+          { workspaceId }) }],
+      transaction: async () => assert.fail("Committed demo records must not be modified again"),
+    },
+  } as unknown as Repository;
+  const packageService = new DemoSamplePackage(repo, { config: {} } as AzureServices, {} as FabricService);
+  context.mock.method(packageService, "apply", async () => assert.fail("Do not reimport or republish after commit"));
+  await packageService.provision(tenantId, new Map(), async () => assert.fail("Already committed"));
+  currentWorkspace = randomUUID();
+  await assert.rejects(packageService.provision(tenantId, new Map(), async () => {}), { code: "DemoTenantChanged" });
+});
+
 function bindings(): SampleBinding[] {
   return demoSampleCatalog.map(sample => {
     const modelId = randomUUID(), contentId = randomUUID();

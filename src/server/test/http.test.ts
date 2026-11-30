@@ -10,7 +10,8 @@ import { Repository } from "../src/repository.js";
 import { Database } from "../src/db.js";
 import { AzureServices } from "../src/azure.js";
 import { AppError } from "../src/errors.js";
-import type { Tenant, User } from "../src/domain.js";
+import type { User } from "../src/domain.js";
+import { CapacityPolicy } from "../src/capacity-policy.js";
 
 it("serves local setup without credentials and denies unauthenticated privileged routes", async () => {
   const { app, db } = await createApp({ ...config, DirectoryTenantId: "", WebClientId: "", SqlServer: "", SqlDatabase: "", BootstrapObjectId: "", KeyVaultUri: "" });
@@ -28,6 +29,43 @@ it("serves local setup without credentials and denies unauthenticated privileged
     assert.equal((await fetch(`${base}/api/admin/tenants`)).status, 401);
     assert.equal((await fetch(`${base}/api/bootstrap`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403);
     assert.equal((await fetch(`${base}/api/admin/tenants`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 403);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); }
+});
+
+it("advertises only non-secret first-run analytics sharing details before bootstrap, including before sign-in", async context => {
+  let complete = false;
+  context.mock.method(Repository.prototype, "bootstrapComplete", async () => complete);
+  context.mock.method(AzureServices.prototype, "secret", async () => "unit-test-session-key-not-a-real-secret");
+  context.mock.method(CapacityPolicy.prototype, "refresh", async () => ({
+    enabled: false, source: "deployment", revision: null, available: true, issue: null,
+  }));
+  context.mock.method(Database.prototype, "query", async () => []);
+  const settings = { ...config, DirectoryTenantId: "11111111-1111-4111-8111-111111111111",
+    WebClientId: "22222222-2222-4222-8222-222222222222", BootstrapObjectId: "33333333-3333-4333-8333-333333333333",
+    SqlServer: "unit-test.database.fabric.microsoft.com", SqlDatabase: "metadata", KeyVaultUri: "https://unit-test.vault.azure.net",
+    LocalSecretsPath: "", ManagementWorkspaceId: "44444444-4444-4444-8444-444444444444",
+    AnalyticsReaderGroupId: "55555555-5555-4555-8555-555555555555", AnalyticsReaderGroupName: "custom-analytics-readers" };
+  const { app, db } = await createApp(settings);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const session = async () => {
+    const response = await fetch(`${base}/api/session`);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  try {
+    const first = await session();
+    assert.equal(first.identity, null);
+    assert.deepEqual(first.analyticsSetup, {
+      managementWorkspaceId: settings.ManagementWorkspaceId, readerGroupName: "custom-analytics-readers",
+    });
+    assert.equal((await fetch(`${base}/api/admin/tenants`)).status, 401);
+    complete = true;
+    assert.equal((await session()).analyticsSetup, null);
+    complete = false;
+    settings.AnalyticsReaderGroupId = "";
+    assert.equal((await session()).analyticsSetup, null);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); }
 });
 
@@ -126,38 +164,29 @@ it("separates platform administration from tenant data, membership, permissions 
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); }
 });
 
-it("assigns one shared capacity to separate tenant workspaces without reserving it or bypassing admin guards", async context => {
+it("keeps assignable capacity discovery guarded and rejects superseded one-off provisioning routes without writes", async context => {
+  const tenantId = "11111111-1111-4111-8111-111111111111";
   const capacityId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const managementCapacityId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-  const tenants: Tenant[] = [
-    { Id: "11111111-1111-4111-8111-111111111111", Name: "Tenant A",
-      WorkspaceId: "11111111-2222-4333-8444-555555555555" },
-    { Id: "22222222-2222-4222-8222-222222222222", Name: "Tenant B",
-      WorkspaceId: "22222222-3333-4444-8555-666666666666" },
-  ].map(tenant => ({ ...tenant, Status: "NeedsConfiguration", EmbeddingClientId: null, EmbeddingObjectId: null,
-    EmbeddingAppObjectId: null, SecretName: null, LastIssue: null, ReadinessJson: null, LastCheckedAt: null }));
-  const user: User = { Id: "operator", TenantId: tenants[0]!.Id, DirectoryId: "directory", ObjectId: "operator",
+  const user: User = { Id: "operator", TenantId: null, DirectoryId: "directory", ObjectId: "operator",
     DisplayName: "Operator", IsPlatformAdmin: true, IsTenantAdmin: true, DefaultPermissions: 0 };
-  const assignments: { workspace: string; body: unknown }[] = [];
   context.mock.method(AuthService.prototype, "callback", async req => {
     req.session.identity = { objectId: user.ObjectId, directoryId: user.DirectoryId, name: user.DisplayName, username: "operator@example.test" };
   });
-
   context.mock.method(AuthService.prototype, "operatorToken", async () => "test-only");
   context.mock.method(Repository.prototype, "user", async () => user);
-  context.mock.method(Repository.prototype, "tenant", async id => {
-    const tenant = tenants.find(t => t.Id === id);
-    assert.ok(tenant);
-    return tenant;
+  context.mock.method(Repository.prototype, "tenant", async () => assert.fail("Retired routes must not load or mutate a tenant"));
+  context.mock.method(Repository.prototype, "audit", async () => assert.fail("Retired routes must not write audit records"));
+  context.mock.method(Database.prototype, "query", async text => {
+    assert.ok(text.startsWith("SELECT Id FROM app.ProvisioningOperations"), "No database writes are allowed");
+    return [];
   });
-  context.mock.method(Repository.prototype, "audit", async () => undefined);
-  context.mock.method(Database.prototype, "query", async () => []);
-  context.mock.method(FabricService.prototype, "operator", async (_token, suffix, method = "GET", body) => {
-    if (suffix === "/capacities") return { value: [{ id: capacityId }, { id: managementCapacityId }] };
-    assert.equal(method, "POST");
-    assignments.push({ workspace: suffix, body });
-    return {};
+  context.mock.method(FabricService.prototype, "operator", async (_token, suffix, method = "GET") => {
+    assert.equal(suffix, "/capacities");
+    assert.equal(method, "GET");
+    return { value: [{ id: capacityId }, { id: managementCapacityId }] };
   });
+  context.mock.method(AzureServices.prototype, "capacity", async () => assert.fail("Retired routes must not call ARM"));
   const { app, db } = await createApp({ ...config, DirectoryTenantId: "", WebClientId: "", SqlServer: "",
     SqlDatabase: "", BootstrapObjectId: "", KeyVaultUri: "", LocalSecretsPath: "", ManagementCapacityId: managementCapacityId });
   const server = app.listen(0, "127.0.0.1");
@@ -168,22 +197,20 @@ it("assigns one shared capacity to separate tenant workspaces without reserving 
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
     const session = await (await fetch(`${base}/api/session`, { headers: { Cookie: cookie } })).json() as { csrf: string };
     const headers = { Cookie: cookie, "X-CSRF-Token": session.csrf, "Content-Type": "application/json" };
-    const assign = (tenantId: string, id = capacityId) => fetch(`${base}/api/admin/tenants/${tenantId}/capacity`,
-      { method: "POST", headers, body: JSON.stringify({ capacityId: id }) });
-    for (const tenant of tenants) {
-      assert.equal((await assign(tenant.Id)).status, 202);
-      const available = await (await fetch(`${base}/api/admin/capacities/assignable`, { headers })).json();
-      assert.deepEqual(available, { value: [{ id: capacityId }] });
+    const available = await (await fetch(`${base}/api/admin/capacities/assignable`, { headers })).json();
+    assert.deepEqual(available, { value: [{ id: capacityId }] });
+    for (const [route, body] of [
+      [`/api/admin/tenants/${tenantId}/workspace`, {}],
+      [`/api/admin/tenants/${tenantId}/identity`, {}],
+      [`/api/admin/tenants/${tenantId}/access`, {}],
+      [`/api/admin/tenants/${tenantId}/capacity`, { capacityId }],
+      ["/api/admin/capacities", { name: "fixturecap", sku: "F2" }],
+    ] as const) {
+      const response = await fetch(`${base}${route}`, { method: "POST", headers, body: JSON.stringify(body) });
+      assert.equal(response.status, 404, route);
+      assert.equal((await response.json()).code, "NotFound");
     }
-    assert.deepEqual(assignments, tenants.map(tenant => ({
-      workspace: `/groups/${tenant.WorkspaceId}/AssignToCapacity`, body: { capacityId },
-    })));
-    assert.equal((await assign(tenants[0]!.Id, managementCapacityId)).status, 409);
-    assert.equal((await assign(tenants[0]!.Id, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")).status, 403);
-    tenants[1]!.WorkspaceId = null;
-    assert.equal((await assign(tenants[1]!.Id)).status, 409);
     user.IsPlatformAdmin = false;
-    assert.equal((await assign(tenants[0]!.Id)).status, 403);
-    assert.equal(assignments.length, 2);
+    assert.equal((await fetch(`${base}/api/admin/capacities/assignable`, { headers })).status, 403);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); }
 });

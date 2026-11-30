@@ -31,7 +31,6 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
 button.selected, .button, .primary { background: var(--accent); color: white; border-color: var(--accent); box-shadow: 0 1px 2px #202b4014; }
 .primary:hover:not(:disabled), .button:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: white; }
-.secondary { background: white; border-color: var(--line); box-shadow: 0 1px 2px #202b4008; }
 .danger { color: #b42338; }
 .danger:hover:not(:disabled) { background: #fff0f2; color: #9c1930; }
 .icon-button { padding: .4rem; width: 34px; flex: 0 0 auto; }
@@ -101,7 +100,6 @@ small { display: block; color: var(--muted); font-size: .85rem; }
 .report-tree { list-style: none; padding-left: 0; }
 .report-tree ul { list-style: none; padding-left: 1.5rem; }
 .report-tree li { padding: .25rem 0; }
-.report-link { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .report-workspace { min-width: 0; }
 .report-toolbar, .report-session-toolbar { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
 .report-toolbar { margin-bottom: 1rem; }
@@ -116,6 +114,10 @@ small { display: block; color: var(--muted); font-size: .85rem; }
 .empty-icon .ui-icon { width: 26px; height: 26px; }
 .welcome-card { max-width: 32rem; margin: 4rem auto; padding: 2rem; text-align: center; }
 .welcome-card p { color: var(--muted); margin-bottom: 1.5rem; }
+.first-run-analytics { max-width: 56rem; margin: 1rem auto; border: 2px solid #d6a64c; background: #fff8e6; }
+.first-run-analytics h2 { margin-top: .75rem; }
+.first-run-analytics li { margin: .6rem 0; }
+.first-run-analytics code { overflow-wrap: anywhere; }
 dialog { color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 1rem; padding: 1.5rem; width: min(94vw, 36rem); max-height: 90dvh; box-shadow: 0 24px 80px #17243b2b, 0 4px 16px #17243b14; }
 dialog::backdrop { background: #16223852; backdrop-filter: blur(3px); }
 dialog .section-title { margin-bottom: 1rem; }
