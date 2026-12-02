@@ -31,8 +31,11 @@ The application supports:
   presets and custom dates; only individual user request history remains a table.
 - Optional tenant-analytics security setup: a separate agent workspace on management
   capacity, reused tenant principals, and curated SQL analytics endpoint views
-  protected by principal-to-tenant RLS. This prepares a data source; it does not
-  publish a data agent or implement chat.
+  protected by principal-to-tenant RLS.
+- Opt-in [tenant metadata chat](docs/tenant-data-agent.md) on Tenant admin Insights:
+  a published Fabric Data Agent answers metadata, usage and effective-access
+  questions through backend MCP calls as the tenant principal. Requires explicit
+  agent publication/configuration; no platform-only or report-business-data chat.
 - Optional [sample-data package](docs/development.md#synthetic-demonstration-data),
   selectable during new-tenant provisioning: fictional users, permissions and
   90 days of synthetic report usage history aligned to
@@ -174,6 +177,15 @@ For optional analytics use `-EnableAnalytics` with new-environment deployment, o
 the [incremental analytics runbook](docs/operations.md#incremental-tenant-analytics-setup)
 for an existing environment. Database item Read sharing remains a one-time Fabric
 portal action; configuration alone is not proof of tenant isolation.
+Metadata chat additionally requires the explicit
+[shared-agent staging/publication workflow](docs/tenant-data-agent.md#scripted-agent-staging-and-publication).
+`-EnableAnalytics` does not create/publish an agent. When `TenantDataAgentId` is
+already pinned, full deployment verifies its published source/selection/guidance
+before provisioning and preserves the pin; it never silently republishes it.
+The shared agent requires Fabric's **Preview runtime**, selected explicitly in
+Fabric and captured at publication. Setup checks staging before publication;
+deployment verifies the published selection rather than resetting it.
+See [runtime selection](docs/tenant-data-agent.md#runtime-selection-and-preservation).
 
 Deployment uses a separate environment and Key Vault, not a local-file credential
 configuration. Do **not** run local initialization first for this environment.
@@ -233,6 +245,13 @@ The script:
    callback, and synchronously deploys the compiled app and Linux dependencies.
 5. Initializes missing production credentials **inside Azure**, then requires
    `/health/live` and `/health/ready` to pass before reporting success.
+
+The ZIP includes all compiled chat code, production MCP dependencies, the single
+sample and the six-report demo package/license. A Fabric data agent is a separate
+published cloud item, not part of that archive. See
+[component coverage](docs/operations.md#deployment-component-coverage) for
+automated components and remaining portal/administrator gates. Health checks
+do not establish embedding or agent answer correctness.
 
 The local deployer does not generate production secrets or access the Key Vault
 data plane. The provisioning managed identity writes credentials directly to the
@@ -501,7 +520,8 @@ No repository license has been selected.
 
 Initial render history requires migration 4; request-attempt tracking and
 platform insights require migration 5. Tenant analytics principal mapping
-requires migration 6. Check the current migrations before publishing incompatible
+requires migration 6; tenant metadata chat requires migration 7 and updated
+analytics endpoint security. Check the current migrations before publishing incompatible
 code; application-only ZIP deployment does not migrate SQL.
 See the [explicit migration procedure](docs/operations.md#explicit-database-migration).
 Tracking is best-effort and durations are client-reported, not billing-grade.

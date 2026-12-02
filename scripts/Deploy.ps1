@@ -30,14 +30,23 @@ foreach ($command in @('az','node','npm')) {
 if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot 'samples\Store Sales.pbix') -PathType Leaf)) {
     throw 'Restore samples\Store Sales.pbix before packaging the application.'
 }
-if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot 'samples\demo\LICENSE') -PathType Leaf)) {
-    throw 'Restore samples\demo, including the six reviewed PBIX files and LICENSE, before packaging the application.'
+foreach ($asset in @('Competitive Marketing Analysis.pbix','Store Sales.pbix','Revenue Opportunities.pbix',
+    'Corporate Spend.pbix','Employee Hiring and History.pbix','Regional Sales Sample.pbix','LICENSE')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $script:RepositoryRoot "samples\demo\$asset") -PathType Leaf)) {
+        throw 'Restore samples\demo, including the six reviewed PBIX files and LICENSE, before packaging the application.'
+    }
 }
 if (Test-Path -LiteralPath $ConfigurationPath) {
     $previous=Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json -AsHashtable
     Assert-DeploymentConfiguration $previous $names
+    if ($previous.Deployment['PendingTenantAgentOperation']) {
+        throw 'Reconcile PendingTenantAgentOperation before deployment; uncertain agent operations must not be discarded or replayed.'
+    }
     if ($previous.App['LocalSecretsPath']) {
         throw 'Deployment cannot convert a local secret-file environment. Use a separate production namespace/configuration or explicitly migrate every existing tenant credential first.'
+    }
+    if ($previous.App['TenantDataAgentId']) {
+        & "$PSScriptRoot\Initialize-TenantAgent.ps1" -ConfigurationPath $ConfigurationPath -VerifyOnly -Confirm:$false
     }
 }
 Push-Location $script:RepositoryRoot
@@ -191,6 +200,8 @@ try {
     try {
         & npm ci --omit=dev --ignore-scripts --os=linux --cpu=x64 --no-fund --no-audit
         if ($LASTEXITCODE -ne 0) { throw 'Production dependency packaging failed.' }
+        & node --input-type=module -e "await import('express'); await import('mssql'); await import('@azure/identity'); await import('@azure/keyvault-secrets'); await import('@modelcontextprotocol/sdk/client/index.js');"
+        if ($LASTEXITCODE -ne 0) { throw 'Production runtime dependency imports failed, including the agent MCP client.' }
     } finally { Pop-Location }
     $zip=Join-Path $artifactDirectory 'application.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($package,$zip)
@@ -208,6 +219,11 @@ try {
     Write-Host "Deployed and healthy: $origin"
     Write-Host 'No customer workspace was adopted. Complete bootstrap in the browser, then onboard tenants.'
     Write-Host 'Fabric service-principal tenant settings and user consent must allow the intended identities before actual embedding.'
+    if ($appConfig['TenantDataAgentId']) {
+        Write-Host 'Shared agent publication and Preview runtime were verified, not modified. Validate live answers as each tenant principal; HTTP health does not test agent execution.'
+    } elseif ($appConfig['AgentWorkspaceId']) {
+        Write-Host 'Analytics configured; metadata chat remains disabled. Complete Initialize-TenantAgent.ps1 and approved configuration/application publication; no agent was automatically created or published.'
+    }
 } finally {
     Pop-Location
     $env:PBIEMBEDDED_CONFIG=$previousConfig

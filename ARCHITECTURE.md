@@ -161,6 +161,8 @@ procedures are described in the corresponding sections below.
 | Scoped ARM inventory, capacity changes and billing opt-in | `src\server\src\capacity-management.ts`, `capacity-policy.ts` |
 | Initial request/render tracking and SQL insight queries | `src\server\src\report-requests.ts`, `report-renders.ts`, `insights.ts` |
 | Optional analytics endpoint RLS, identity mapping and verification | `src\server\src\analytics-security.ts`, `scripts\Initialize-Analytics.ps1` |
+| Tenant-admin metadata chat, snapshots, MCP and right-side drawer | `src\server\src\agent-access.ts`, `tenant-agent.ts`, `fabric-agent.ts`; `src\web\src\tenant-agent.tsx` |
+| Explicit shared-agent staging/publication and read-only verification | `scripts\Initialize-TenantAgent.ps1`, `TenantAgent.ps1`, `samples\tenant-metadata-agent` |
 | Report viewer/authoring and lifecycle guards | `src\web\src\reports.tsx`, `embedding.ts` |
 | Platform routing, fleet/details and capacity controls | `src\web\src\platform.tsx`, `platform-route.ts`, `tenant-details.tsx`, `capacity-manager.tsx` |
 | Own-tenant administration and application shell | `src\web\src\main.tsx` |
@@ -230,7 +232,10 @@ management SQL in that workspace or grant these principals management-workspace
 membership, including through groups.
 
 For SQL Database sources the agent queries the **SQL analytics endpoint**,
-not the transactional TDS endpoint. Automatic mirroring copies application
+not the transactional TDS endpoint. Attach the logical **SQL Database item**
+through Fabric's source-management API so Fabric resolves the correct type
+and endpoint; do not register its SQL analytics endpoint as a Warehouse.
+Automatic mirroring copies application
 tables, not transactional permissions/views. Configure endpoint security
 independently. A dedicated security group receives database **item Read only**
 through the Fabric portal, then SQL SELECT on named `analytics` views only;
@@ -239,21 +244,36 @@ Sensitive operational tables and the principal mapping are SELECT-denied.
 
 Migration 6 stores unique trusted tenant/client/object-ID bindings.
 One schema-bound `analytics.TenantIsolation` policy protects tenant, user,
-content, navigation, grant, request and render rows. Its predicate compares
+content, navigation, grant, request, render and effective-access snapshot rows. Its predicate compares
 `SUSER_SID()` with the persisted principal IDs and otherwise returns no rows:
 there is no administrator bypass or client-controlled session context.
 Mirroring exposes GUID columns as text; explicitly convert principal IDs back
 to `uniqueidentifier` before comparing their binary SIDs.
 SQL sees the **calling service principal**, not the interactive human's ID.
 The backend must separately require current own-tenant administrator membership
-before using that tenant's credential for any future agent request.
+before using that tenant's credential for any agent request.
 Human administrator promotions/replacement/revocation therefore require no
 additional Fabric grants or per-user RLS policies.
 
-Current curated views cover tenant/user/report inventory, request attempts and
-initial renders. They do not yet calculate effective hierarchical report access,
-provide platform-only aggregate analytics, publish an agent, or expose chat.
-Do not tell an agent that direct grants equal effective access.
+Curated views cover tenant/user/report inventory, request attempts, initial
+renders and backend-computed effective-access snapshots. Opt-in tenant-admin
+chat calls a published Fabric Data Agent through MCP using the tenant principal.
+Conversation history is user/tenant/identity-bound; the browser supplies no
+identity, endpoint or arbitrary history. Migration 7 and endpoint-security setup
+are required. Agent authoring/publication and source selection remain explicit
+operator steps through `Initialize-TenantAgent.ps1` or the Fabric portal; full
+deployment verifies an existing published pin but never implicitly publishes it.
+The accepted shared-agent runtime is **Preview**, selected for the observed
+query-quality/performance improvements. Agent setup requires Preview in staging
+and rechecks it before publication; read-only deployment verification requires
+Preview in the published settings. Runtime selection is explicit in Fabric,
+is captured at publication, and never changes tenant authentication or RLS.
+No automatic Standard fallback or undocumented REST runtime setter is used.
+The reviewed package selects six views and 43 columns. Ambiguous writes are
+journaled externally and block later authoring/full deployment until reconciled.
+Platform aggregate agent chat is not implemented.
+See [tenant metadata chat](docs/tenant-data-agent.md) for setup and limits.
+Direct grants must never be described as effective access.
 Native Tenant Insights uses the tenant's principal and these RLS-protected views,
 without tenant query predicates or shared-identity fallback. Backend own-tenant
 administrator authorization remains mandatory. Platform aggregates still query
@@ -837,7 +857,10 @@ Names are derived from `<prefix>-<solution>` (solution `pbiembedded`), limited t
 remove hyphens. Naming version 2, provider, resolved names, region, subscription
 and management IDs pin reruns; incompatible values require a deliberate
 migration/new namespace. Fabric returns the actual SQL TDS endpoint/catalog;
-its companion `SQLEndpoint` item is not the transactional database.
+its companion SQL analytics endpoint (reported as `SQLEndpoint` or
+`MirroredWarehouse` in item inventory) is not the transactional database or a
+Warehouse. Agent source attachment uses `Deployment.ManagementDatabaseId`,
+never `App.AnalyticsEndpointId`.
 
 ### Deployment sequence
 
@@ -850,9 +873,17 @@ its companion `SQLEndpoint` item is not the transactional database.
 4. Apply migrations with the deployer's SQL identity and grant runtime DML;
    configure non-secret settings, actual returned HTTPS hostname/callback and
    startup command.
-5. Package only manifests, compiled frontend/backend, the bundled sample PBIX
-   and locked Linux/x64 production dependencies; synchronously ZIP-deploy, then require liveness
+5. Package only manifests, compiled frontend/backend (including chat), the bundled
+   sample PBIX and six-report demo assets/license, and locked Linux/x64 production
+   dependencies (including MCP); synchronously ZIP-deploy, then require liveness
    and readiness before reporting success.
+
+Analytics endpoint setup and shared-agent publication are separate optional
+phases with item-sharing, replication and real-principal verification gates.
+Agent instructions/examples/source selection are not deployed by application
+ZIP publication. The [component matrix](docs/operations.md#deployment-component-coverage)
+and [agent runbook](docs/tenant-data-agent.md#scripted-agent-staging-and-publication)
+define the maintained paths and remaining manual steps.
 
 Quota counters/catalog entries do not guarantee provisioning availability;
 an omitted SKU row may defer to mandatory Provider validation, but exhausted or

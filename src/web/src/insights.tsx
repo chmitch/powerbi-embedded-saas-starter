@@ -3,6 +3,7 @@ import { api } from "./api";
 import type { DailyRenders, InsightWindow, PlatformInsights, ReportInsights, TenantInsights, UserInsights } from "./insight-types";
 import { dailySeries, hourlySeries, insightPresets, presetWindow, type InsightPreset } from "./insight-chart-data";
 import { BarChart, LineChart } from "./insight-charts";
+import { TenantAgentChat } from "./tenant-agent";
 
 const seconds = (ms: number) => `${(ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} s`;
 function useInsight<T>(url: string, version: number): { data?: T; error?: string } {
@@ -60,6 +61,7 @@ export function InsightsPage({ tenantId, version }: { tenantId?: string; version
         nondeleted reports. Completed renders are best-effort client telemetry, not billing or proof of reading.
         These pages show report usage, not Fabric CU or Azure billing consumption.</p>
     </section>
+    {tenantId && <TenantAgentChat key={tenantId} tenantId={tenantId} version={version} />}
     {tenantId ? <TenantSummary key={tenantId} tenantId={tenantId} query={query} version={version + revision} /> :
       <PlatformSummary query={query} version={version + revision} />}
   </div>;

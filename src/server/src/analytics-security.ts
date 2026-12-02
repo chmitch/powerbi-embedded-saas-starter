@@ -24,8 +24,14 @@ export const analyticsViews = {
   Renders: `SELECT CONVERT(uniqueidentifier,TenantId) AS TenantId,CONVERT(uniqueidentifier,Id) AS RenderId,
     CONVERT(uniqueidentifier,UserId) AS UserId,CONVERT(uniqueidentifier,ContentId) AS ReportId,
     ReportName,UserDisplayName,Mode,RequestedAt,ServerReceivedAt,DurationMs FROM app.ReportRenders`,
+  EffectiveReportAccess: `SELECT CONVERT(uniqueidentifier,TenantId) AS TenantId,
+    CONVERT(uniqueidentifier,UserId) AS UserId,CONVERT(uniqueidentifier,ReportId) AS ReportId,
+    UserDisplayName,ReportName,PermissionMask,CanView,CanEdit,CanCopy,
+    CONVERT(uniqueidentifier,SnapshotId) AS SnapshotId,ComputedAt FROM app.AgentReportAccess`,
 } as const;
-const targets = ["Tenants", "Users", "Content", "Nodes", "Grants", "ReportRequests", "ReportRenders"] as const;
+const targets = ["Tenants", "Users", "Content", "Nodes", "Grants", "ReportRequests", "ReportRenders", "AgentReportAccess"] as const;
+const sensitiveTables = ["Sessions", "Settings", "ProvisioningOperations", "Audit", "AnalyticsPrincipalTenants",
+  "AgentConversations", "AgentMessages"] as const;
 export const analyticsPredicate = `CREATE FUNCTION analytics.TenantPrincipalPredicate(@TenantId uniqueidentifier)
   RETURNS TABLE WITH SCHEMABINDING AS RETURN
   SELECT 1 AS permitted FROM app.AnalyticsPrincipalTenants AS p
@@ -84,7 +90,7 @@ export async function setupAnalyticsSecurity(config: AppConfig, credential: Toke
   const pool = await analyticsConnection(config, credential);
   const group = `[${config.AnalyticsReaderGroupName.replaceAll("]", "]]")}]`;
   try {
-    for (const table of [...targets, "AnalyticsPrincipalTenants"]) {
+    for (const table of [...targets, ...sensitiveTables]) {
       const result = await pool.request().input("name", `app.${table}`)
         .query("SELECT OBJECT_ID(@name,'U') AS id");
       requireCondition(result.recordset[0]?.id, 409, "AnalyticsReplicationPending",
@@ -102,14 +108,20 @@ export async function setupAnalyticsSecurity(config: AppConfig, credential: Toke
       JOIN sys.security_predicates sp ON sp.object_id=p.object_id
       WHERE p.name='TenantIsolation' AND SCHEMA_NAME(p.schema_id)='analytics'`);
     if (existing.recordset.length) {
-      requireCondition(existing.recordset.length === targets.length && existing.recordset.every(row =>
+      requireCondition([targets.length, targets.length - 1].includes(existing.recordset.length) && existing.recordset.every(row =>
         row.enabled && row.predicateType === 0 && targets.includes(row.tableName) &&
         normalize(row.definition).replace(/^\((.*)\)$/, "$1") === normalize(`[analytics].[TenantPrincipalPredicate]([${row.tableName === "Tenants" ? "Id" : "TenantId"}])`)),
       409, "AnalyticsPolicyChanged", "Existing analytics policy differs or is disabled. Review it before retrying.");
       const expected = await pool.request().query(`SELECT object_id AS id FROM sys.tables
         WHERE SCHEMA_NAME(schema_id)='app' AND name IN (${targets.map(t => `'${t}'`).join(",")})`);
-      requireCondition(expected.recordset.length === targets.length && expected.recordset.every(row => existing.recordset.some(p => p.targetId === row.id)),
+      const missing = expected.recordset.filter(row => !existing.recordset.some(p => p.targetId === row.id));
+      const accessTable = await pool.request().query("SELECT OBJECT_ID('app.AgentReportAccess','U') AS id");
+      requireCondition(expected.recordset.length === targets.length &&
+        (missing.length === 0 || (missing.length === 1 && missing[0]!.id === accessTable.recordset[0]?.id &&
+          existing.recordset.every(row => row.tableName !== "AgentReportAccess"))),
         409, "AnalyticsPolicyChanged", "Existing policy does not protect all required tables.");
+      if (missing.length) await pool.request().query(`ALTER SECURITY POLICY analytics.TenantIsolation
+        ADD FILTER PREDICATE analytics.TenantPrincipalPredicate(TenantId) ON app.AgentReportAccess`);
     } else {
       await pool.request().query(`CREATE SECURITY POLICY analytics.TenantIsolation
         ${targets.map(t => `ADD FILTER PREDICATE analytics.TenantPrincipalPredicate(${t === "Tenants" ? "Id" : "TenantId"}) ON app.${t}`).join(",")}
@@ -119,7 +131,7 @@ export async function setupAnalyticsSecurity(config: AppConfig, credential: Toke
       await pool.request().query(`CREATE OR ALTER VIEW analytics.${name} AS ${definition}`);
       await pool.request().query(`GRANT SELECT ON OBJECT::analytics.${name} TO ${group}`);
     }
-    for (const table of ["Sessions", "Settings", "ProvisioningOperations", "Audit", "AnalyticsPrincipalTenants"]) {
+    for (const table of sensitiveTables) {
       await pool.request().query(`DENY SELECT ON OBJECT::app.${table} TO ${group}`);
     }
   } finally { await pool.close(); }
@@ -249,7 +261,7 @@ export class AnalyticsProvisioner {
         .query("SELECT COUNT(*) AS rows FROM analytics.Tenants WHERE TenantId=@tenantId");
       requireCondition(own.recordset[0]?.rows === 1, 409, "AnalyticsReplicationPending",
         "Own tenant is not visible yet. Check item Read sharing, group/replication propagation and RLS.");
-      for (const table of ["Sessions", "Settings", "ProvisioningOperations", "Audit", "AnalyticsPrincipalTenants"]) {
+      for (const table of sensitiveTables) {
         let denied = false;
         try { await pool.request().query(`SELECT TOP(1) * FROM app.${table}`); }
         catch (error) { denied = isAnalyticsSelectDenied(error); }

@@ -22,6 +22,7 @@ import { ReportRenders } from "./report-renders.js";
 import { ReportRequests } from "./report-requests.js";
 import { Insights } from "./insights.js";
 import { AnalyticsProvisioner, analyticsConfigured, TenantAnalytics } from "./analytics-security.js";
+import { agentQuestion, TenantAgent } from "./tenant-agent.js";
 
 const uuid = z.uuid();
 const name = z.string().trim().min(1).max(200);
@@ -80,6 +81,7 @@ export async function createApp(config: AppConfig) {
   const reportRenders = new ReportRenders(repo, sessionKey);
   const reportRequests = new ReportRequests(repo);
   const insights = new Insights(db, new TenantAnalytics(repo, azure));
+  const tenantAgent = new TenantAgent(repo, azure);
   app.use(session({
     name: "pbi.sid", secret: sessionKey, resave: false, saveUninitialized: false,
     store: readyConfig ? new EncryptedSqlSessionStore(db, () => azure.secret(config.SessionSecretName)) : undefined,
@@ -144,6 +146,19 @@ export async function createApp(config: AppConfig) {
   }));
   app.get("/api/tenants/:id/insights", wrap(async (req, res) => {
     res.json(await insights.tenant(getUser(req), idParam(req), req.query));
+  }));
+  app.get("/api/tenants/:id/agent", wrap(async (req, res) => {
+    const id = idParam(req); manageTenant(req, id);
+    res.json(await tenantAgent.status(getUser(req), id));
+  }));
+  app.post("/api/tenants/:id/agent/messages", wrap(async (req, res) => {
+    const id = idParam(req); manageTenant(req, id);
+    res.json(await tenantAgent.send(getUser(req), id, agentQuestion.parse(req.body)));
+  }));
+  app.delete("/api/tenants/:id/agent/conversations/:conversationId", wrap(async (req, res) => {
+    const id = idParam(req); manageTenant(req, id);
+    z.object({}).strict().parse(req.body);
+    res.json(await tenantAgent.clear(getUser(req), id, idParam(req, "conversationId")));
   }));
   app.post("/api/tenants/:id/admins", wrap(async (req, res) => {
     const id = idParam(req);

@@ -99,9 +99,22 @@
   Never replace endpoint isolation with a prompt or client-supplied tenant context.
   Tenant Insights uses that tenant's principal and RLS views without tenant query
   predicates or shared-identity fallback. Platform aggregates remain transactional
-  SQL. Mirrored tenant data can lag. Agent/chat and an aggregate-only agent source
-  are separate work. Verify real principal access before publishing an agent.
-- Use charts except user request history; rolling UTC week default, 7/30/90/365
+  SQL. Mirrored tenant data can lag. Opt-in tenant-admin chat uses backend MCP,
+  the tenant principal, server-owned history and replicated effective-access
+  snapshots. Never accept browser identity/endpoint/history overrides or replay
+  uncertain questions. Agent publication is explicit; platform agent chat remains
+  separate work. Attach the logical SQL Database item through the source-management
+  API; never classify its SQL analytics endpoint as a Warehouse. Require selected
+  view/column elements to be Available and compare real agent answers to tenant SQL.
+  `Initialize-TenantAgent.ps1` stages explicitly, publishes only with `-Publish`,
+  and offers no-write `-VerifyOnly`. Its isolation switch is an operator attestation,
+  not a live SQL test. Preserve/reconcile external pending-operation journals;
+  never implicitly publish an agent during app deployment.
+  Require the shared agent's Preview runtime in staging before changes/publication
+  and in published verification. Preserve the explicit Fabric portal/SDK selection;
+  no automatic Standard fallback or undocumented REST runtime write.
+  See `docs\tenant-data-agent.md`.
+- Use charts for insight metrics except user request history; rolling UTC week default, 7/30/90/365
   presets, custom up to 366 inclusive days. Zero-fill counts, not missing averages.
 
 ## Configuration and deployment

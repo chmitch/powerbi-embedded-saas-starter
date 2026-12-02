@@ -25,6 +25,8 @@ $whatIfConfig=Join-Path ([IO.Path]::GetTempPath()) "pbi-whatif-$([Guid]::NewGuid
 & "$PSScriptRoot\Deploy.ps1" -NamePrefix pbitest -ConfigurationPath $whatIfConfig -EnableCapacityAutoResume -WhatIf
 & "$PSScriptRoot\Initialize-FabricDatabase.ps1" -NamePrefix pbitest -ConfigurationPath $whatIfConfig -WhatIf
 & "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $whatIfConfig -WhatIf
+& "$PSScriptRoot\Initialize-TenantAgent.ps1" -ConfigurationPath $whatIfConfig -Publish -WhatIf
+& "$PSScriptRoot\Initialize-TenantAgent.ps1" -ConfigurationPath $whatIfConfig -VerifyOnly -WhatIf
 if (Test-Path -LiteralPath $whatIfConfig) { throw 'WhatIf wrote deployment configuration.' }
 Write-Output 'PowerShell parsing, configuration path guard, and no-provision WhatIf checks passed.'
 
@@ -141,7 +143,9 @@ function Test-MockedLocalProvisioning {
                 $zip=[IO.Compression.ZipFile]::OpenRead($zipPath)
                 try {
                     $entries=@($zip.Entries.FullName)
-                    foreach ($required in @('src/server/dist/index.js','src/server/dist/deployment-secrets.js','src/web/dist/index.html','node_modules/fixture/index.js','samples/Store Sales.pbix')) {
+                    foreach ($required in @('src/server/dist/index.js','src/server/dist/deployment-secrets.js',
+                        'src/server/dist/tenant-agent.js','src/server/dist/fabric-agent.js','src/server/dist/agent-access.js',
+                        'src/web/dist/index.html','node_modules/fixture/index.js','samples/Store Sales.pbix')) {
                         if ($entries -notcontains $required) { throw "Production ZIP missing $required." }
                     }
                     foreach ($asset in @('Competitive Marketing Analysis.pbix','Store Sales.pbix','Revenue Opportunities.pbix',
@@ -317,6 +321,7 @@ function Test-MockedLocalProvisioning {
             $config.App.ResourceNamePrefix -ne 'pbitest-pbiembedded' -or $config.Deployment.NamingVersion -ne 2) { throw 'Provisioning did not use the generated namespace consistently.' }
         $analyticsPins=@{
             AgentWorkspaceId='abababab-abab-4bab-8bab-abababababab'
+            TenantDataAgentId='acacacac-acac-4cac-8cac-acacacacacac'
             AnalyticsReaderGroupId='bcbcbcbc-bcbc-4cbc-8cbc-bcbcbcbcbcbc'
             AnalyticsReaderGroupName='pbitest-pbiembedded-analytics-readers'
             AnalyticsEndpointId='cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
@@ -399,6 +404,9 @@ function Test-MockedLocalProvisioning {
         }
         Set-Content -LiteralPath (Join-Path $fixture 'src\server\dist\index.js') -Value '// test fixture'
         Set-Content -LiteralPath (Join-Path $fixture 'src\server\dist\deployment-secrets.js') -Value '// test fixture'
+        foreach ($module in @('tenant-agent','fabric-agent','agent-access')) {
+            Set-Content -LiteralPath (Join-Path $fixture "src\server\dist\$module.js") -Value '// test fixture'
+        }
         Set-Content -LiteralPath (Join-Path $fixture 'src\web\dist\index.html') -Value '<!doctype html>'
         $null=New-Item -ItemType Directory -Path (Join-Path $fixture 'samples')
         Set-Content -LiteralPath (Join-Path $fixture 'samples\Store Sales.pbix') -Value 'test-only sample packaging fixture'
@@ -477,13 +485,15 @@ function Test-MockedLocalProvisioning {
                 throw 'Deployment retained local vault network access or omitted Azure-side initialization before portal startup.'
             }
             if ($state.Settings -notcontains 'NODE_ENV=production' -or $state.Settings -notcontains 'App__LocalSecretsPath=' -or
+                $state.Settings -notcontains 'App__TenantDataAgentId=' -or
                 $state.Settings -notcontains 'App__PublicOrigin=https://pbitest-pbiembedded-web-unit.westus3-01.azurewebsites.net' -or
                 $state.App.web.redirectUris -notcontains 'https://pbitest-pbiembedded-web-unit.westus3-01.azurewebsites.net/auth/callback' -or
                 $state.Settings -notcontains 'App__RuntimeManagedIdentityClientId=12121212-1212-4212-8212-121212121212' -or
                 $state.Settings -notcontains 'App__ProvisioningManagedIdentityClientId=34343434-3434-4434-8434-343434343434') { throw 'Production settings lost identity/secret-store separation.' }
             $applicationRule=@($state.Network.Keys | Where-Object { $_ -like '*/accessRules/application' })[0]
             if ($state.Network[$applicationRule].properties.addressPrefixes.Count -ne 2 -or
-                $state.VaultResource.properties.publicNetworkAccess -ne 'SecuredByPerimeter' -or $state.NodeCommands.Count -ne 4 -or
+                $state.VaultResource.properties.publicNetworkAccess -ne 'SecuredByPerimeter' -or
+                @($state.NodeCommands | Where-Object { $_ -contains '--migrate' -or $_ -contains '--grant-database-principal' }).Count -ne 4 -or
                 $state.HealthCheckPath -ne '/health/ready') {
                 throw 'Deployment missed app network access, enforcement, migrations, or SQL runtime grants.'
             }
@@ -539,6 +549,37 @@ function Test-MockedLocalProvisioning {
             if (-not $rejected -or $env:PBIEMBEDDED_CONFIG -ne $oldConfig -or $env:NODE_ENV -ne $oldNodeEnv) {
                 throw 'An unhealthy deployment was reported as complete or changed the caller environment.'
             }
+            $calls=$state.AzureCalls
+            $missingSample=Join-Path $fixture 'samples\demo\Regional Sales Sample.pbix'
+            Move-Item -LiteralPath $missingSample -Destination "$missingSample.saved"
+            try {
+                $rejected=$false
+                try { $null=& $entry @deploy 6>&1 } catch { $rejected=$_.Exception.Message -like 'Restore samples\demo*' }
+                if (-not $rejected -or $state.AzureCalls -ne $calls) { throw 'Missing runtime demo assets were not rejected before cloud provisioning.' }
+            } finally { Move-Item -LiteralPath "$missingSample.saved" -Destination $missingSample }
+            $agentConfig=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+            foreach ($key in $analyticsPins.Keys) { $agentConfig.App[$key]=$analyticsPins[$key] }
+            Save-SafeConfiguration $file $agentConfig
+            $state.AgentVerifications=0
+            Set-Content -LiteralPath (Join-Path $fixture 'scripts\Initialize-TenantAgent.ps1') -Value @'
+param($ConfigurationPath,[switch]$VerifyOnly,[switch]$Confirm)
+if (-not $VerifyOnly) { throw 'Deployment attempted to author or publish the agent.' }
+$state.AgentVerifications++
+'@
+            Set-Content -LiteralPath (Join-Path $fixture 'scripts\Initialize-Analytics.ps1') -Value @'
+param($ConfigurationPath,[switch]$GrantGraphPermissions)
+'@
+            $null=& $entry @deploy 6>&1
+            if ($state.AgentVerifications -ne 1 -or $state.Settings -notcontains "App__TenantDataAgentId=$($analyticsPins.TenantDataAgentId)") {
+                throw 'Full deployment failed to verify and preserve the configured shared-agent pin.'
+            }
+            $agentConfig=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+            $agentConfig.Deployment.PendingTenantAgentOperation=@{Path='/test/pending';Method='POST';OperationId=''}
+            Save-SafeConfiguration $file $agentConfig
+            $calls=$state.AzureCalls
+            $rejected=$false
+            try { $null=& $entry @deploy 6>&1 } catch { $rejected=$_.Exception.Message -like 'Reconcile PendingTenantAgentOperation*' }
+            if (-not $rejected -or $state.AzureCalls -ne $calls) { throw 'Deployment discarded unresolved agent operation state.' }
         } finally {
             $state.ForbidVaultData=$false
             Remove-Item Function:npm,Function:node,Function:Start-Sleep
@@ -578,7 +619,7 @@ function Test-MockedLocalProvisioning {
 Test-MockedLocalProvisioning
 
 function Test-MockedAnalyticsProvisioning {
-    $state=@{ Migrated=$false; Commands=@(); FailMigration=$false }
+    $state=@{ Migrated=$false; Commands=@(); FailMigration=$false; AmbiguousEndpoint=$false }
     $names=Get-DeploymentNames -NamePrefix pbitest
     $directory=Join-Path ([IO.Path]::GetTempPath()) "pbi-analytics-test-$([Guid]::NewGuid().ToString('N'))"
     $file=Join-Path $directory 'configuration.json'
@@ -611,6 +652,13 @@ function Test-MockedAnalyticsProvisioning {
                     description="Tenant analytics connection permission for $($names.BaseName); share database Read only."}
             }
             '*/connectionString' { return @{connectionString='unit-test.datawarehouse.fabric.microsoft.com'} }
+            '*/items' {
+                return @{value=@(
+                    @{id='77777777-7777-4777-8777-777777777777';type='MirroredWarehouse';displayName=$names.SqlDatabaseName}
+                    @{id='88888888-8888-4888-8888-888888888888';type='SQLDatabase';displayName=$names.SqlDatabaseName}
+                    if ($state.AmbiguousEndpoint) { @{id='99999999-9999-4999-8999-999999999999';type='SQLEndpoint';displayName=$names.SqlDatabaseName} }
+                )}
+            }
             '*/sqlEndpoints/*' { return @{displayName=$names.SqlDatabaseName} }
             '*/roleAssignments' { return @{value=@()} }
         }
@@ -650,6 +698,20 @@ function Test-MockedAnalyticsProvisioning {
         $state.Commands=@()
         $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file -ResourcesOnly 6>&1
         if (($state.Commands -join ',') -ne 'inventory') { throw 'ResourcesOnly unexpectedly applied migrations or endpoint security.' }
+        $app.Remove('AnalyticsEndpointId')
+        Save-SafeConfiguration $file @{App=$app;Deployment=$deployment}
+        $state.Commands=@()
+        $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file -ResourcesOnly 6>&1
+        $discovered=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+        if ($discovered.App.AnalyticsEndpointId -ne '77777777-7777-4777-8777-777777777777' -or
+            ($state.Commands -join ',') -ne 'inventory') { throw 'Analytics setup did not discover the SQL analytics endpoint exposed as MirroredWarehouse.' }
+        Save-SafeConfiguration $file @{App=$app;Deployment=$deployment}
+        $state.AmbiguousEndpoint=$true
+        $rejected=$false
+        try { $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file -ResourcesOnly 6>&1 } catch { $rejected=$_.Exception.Message -like 'The management analytics endpoint cannot be uniquely identified*' }
+        $state.AmbiguousEndpoint=$false
+        if (-not $rejected) { throw 'Ambiguous analytics endpoint inventory was silently adopted.' }
+        Save-SafeConfiguration $file $discovered
         $state.Commands=@(); $state.Migrated=$false; $state.FailMigration=$true
         $rejected=$false
         try { $null=& "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $file 6>&1 } catch { $rejected=$true }
@@ -663,5 +725,6 @@ function Test-MockedAnalyticsProvisioning {
     }
 }
 Test-MockedAnalyticsProvisioning
+& "$PSScriptRoot\Test-TenantAgent.ps1"
 Write-Output 'Mocked clean-start deployment, reruns, Azure-only secret bootstrap, obsolete local-IP rule removal, NSP enforcement, grants, packaging, health failures, and Fabric SQL/local-secret checks passed; no Azure requests were made.'
 

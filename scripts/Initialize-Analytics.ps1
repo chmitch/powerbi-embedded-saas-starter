@@ -73,7 +73,7 @@ if ($configuration.Deployment['ProvisioningIdentityName']) {
 $endpointId=$app['AnalyticsEndpointId']
 if (-not $endpointId) {
     $items=@(Get-FabricCollection "/workspaces/$($app.ManagementWorkspaceId)/items" |
-        Where-Object { $_.type -eq 'SQLEndpoint' -and $_.displayName -ceq $names.SqlDatabaseName })
+        Where-Object { $_.type -in @('SQLEndpoint','MirroredWarehouse') -and $_.displayName -ceq $names.SqlDatabaseName })
     if ($items.Count -ne 1) { throw 'The management analytics endpoint cannot be uniquely identified; pin its verified ID explicitly.' }
     $endpointId=[Guid]::Parse($items[0].id).ToString()
 }
@@ -156,4 +156,4 @@ Write-Host "Agent workspace: $($names.AgentWorkspaceName). Capacity reused; no c
 Write-Host "Share the management SQL database to group $($names.AnalyticsReaderGroupName) with Read only in Fabric; leave all additional permission boxes unchecked."
 Write-Host 'Item sharing requires a portal action and propagation can take two hours. SQL configuration is not proof of effective principal access.'
 if ($ResourcesOnly) { Write-Host 'Resources-only setup: migrations and SQL endpoint RLS have NOT been applied by this invocation.' }
-Write-Host 'Publish an agent using only the approved analytics views after real principal isolation checks pass. Chat and platform-summary agent setup are separate work.'
+Write-Host 'After real tenant-principal isolation checks, use Initialize-TenantAgent.ps1 for explicit shared metadata-agent staging/publication. No agent was created or published here; platform-summary chat remains unimplemented.'

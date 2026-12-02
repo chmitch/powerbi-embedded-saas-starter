@@ -91,7 +91,7 @@ function Invoke-PrivateRest {
     param([Parameter(Mandatory)][string]$Uri, [Parameter(Mandatory)][string]$Token,
         [string]$Method = 'GET', [object]$Body, [switch]$AllowNotFound)
     try {
-        $arguments = @{ Uri=$Uri; Method=$Method; Headers=@{ Authorization="Bearer $Token" }; ErrorAction='Stop' }
+        $arguments = @{ Uri=$Uri; Method=$Method; Headers=@{ Authorization="Bearer $Token" }; ErrorAction='Stop'; MaximumRedirection=0; TimeoutSec=60 }
         if ($null -ne $Body) { $arguments.ContentType='application/json'; $arguments.Body=($Body | ConvertTo-Json -Depth 30 -Compress) }
         return Invoke-RestMethod @arguments
     } catch {

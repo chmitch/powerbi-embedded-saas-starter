@@ -16,6 +16,7 @@ deployment. Discover the current checkout, schema and Azure state each time.
 | Create a new environment or explicitly change infrastructure/grants | README `scripts\Deploy.ps1` workflow |
 | Change application code with existing infrastructure | Application-only ZIP update below |
 | Apply a required database migration | Explicit migration step below, before code publication |
+| Create/update or publish shared-agent source/instructions/examples | [Explicit agent workflow](tenant-data-agent.md#scripted-agent-staging-and-publication); not ZIP publication |
 | Manage a customer tenant/capacity | Administrator guide; not environment deployment |
 
 Full `Deploy.ps1` can provision/reconfigure resources, assign roles/consent,
@@ -104,7 +105,8 @@ See [development validation](development.md#validation-by-change).
 Compare `src\server\src\migrations.ts` with `app.SchemaVersions` in the actual
 management SQL database. Initial render tracking needs migration 4; request
 tracking/platform insights need migration 5, and analytics principal mapping
-requires migration 6. Check every migration in the current source, not just
+requires migration 6; tenant metadata chat requires migration 7 and the updated
+analytics endpoint security. Check every migration in the current source, not just
 the minimum version associated with one feature.
 Ordinary server startup and application-only ZIP
 publication do **not** migrate SQL.
@@ -113,6 +115,20 @@ If migration is required, obtain explicit approval for that database write and
 use the migration procedure below before publishing code. Do not change runtime
 grants or fabricate rows to make verification pass. Preserve existing migration
 history and use the maintained migration application lock.
+
+When chat is configured, verify the published Fabric agent separately:
+
+```powershell
+.\scripts\Initialize-TenantAgent.ps1 -ConfigurationPath $configurationPath -VerifyOnly
+```
+
+This read-only operator check requires access to the agent and source metadata.
+It requires the published **Preview runtime** and compares the logical
+SQLDatabase binding, available approved selection and guidance to the current
+checkout. If they differ, obtain separate
+agent-change approval and use the staging/publication workflow; do not make an
+app-only release silently republish shared Fabric content. No agent authoring
+action or new Azure OpenAI resource is part of the application ZIP.
 
 ### 3. Package a Linux production artifact
 
@@ -150,7 +166,7 @@ Push-Location $package
 try {
     npm ci --omit=dev --ignore-scripts --os=linux --cpu=x64 --no-fund --no-audit
     if ($LASTEXITCODE -ne 0) { throw 'Linux production dependency restore failed.' }
-    node --input-type=module -e "await import('express'); await import('mssql'); await import('@azure/identity'); await import('@azure/keyvault-secrets');"
+    node --input-type=module -e "await import('express'); await import('mssql'); await import('@azure/identity'); await import('@azure/keyvault-secrets'); await import('@modelcontextprotocol/sdk/client/index.js');"
     if ($LASTEXITCODE -ne 0) { throw 'Production dependency import failed.' }
 } finally { Pop-Location }
 $applicationFiles = @(Get-Item -LiteralPath (Join-Path $package 'package.json'), (Join-Path $package 'package-lock.json')) +
@@ -168,6 +184,9 @@ Fail on missing build/sample assets. Check
 the archive layout, and record SHA256 hashes of application files for comparison
 after publication (`$expectedHashes` stays in memory); do not include
 configuration, credentials or cloud logs.
+The compiled backend includes `tenant-agent.js`, `agent-access.js` and
+`fabric-agent.js`; production dependencies include the MCP SDK. The agent itself
+is a separately published Fabric item, not an executable inside the ZIP.
 
 Archive creation may take several minutes. If an assistant shell call backgrounds
 while waiting, read that original execution rather than launching a competing
@@ -216,6 +235,10 @@ Also verify:
 - Cloud settings/startup/runtime/Always On/health configuration match the baseline.
 - Actual read-only SQL queries needed by the change succeed under the runtime's
   permissions; for insights, check aggregate and own-tenant query shapes and ranges.
+- For chat changes, test as an actual own-tenant admin and compare ranked activity,
+  failure counts and relative UTC windows against tenant-principal SQL for at
+  least two tenants. Confirm platform-only denial and no cross-tenant results.
+  Health/source metadata checks do not prove agent query execution.
 
 Readiness checks migrated SQL and required runtime credentials; it does not prove
 tenant report embedding. Do not fabricate users/usage, broaden SQL grants, or
@@ -300,7 +323,8 @@ With database-write approval, rerun without `-ResourcesOnly`:
 .\scripts\Initialize-Analytics.ps1 -ConfigurationPath $configurationPath
 ```
 
-This applies migration 6 and trusted principal mappings on transactional SQL,
+This applies all maintained migrations (including migration 7 for chat tables)
+and trusted principal mappings on transactional SQL,
 then independent RLS/view/grant setup on the pinned analytics endpoint.
 If tables have not replicated, inspect the database's **Replication > Monitor
 replication** and retry the same setup after propagation. Never substitute empty
@@ -333,9 +357,38 @@ denied sensitive reads and no SQL security-altering privileges. Do not broaden
 permissions or grant the local operator vault access if verification fails.
 
 Only after those checks should an operator author/publish the tenant data agent
-in the isolated workspace, selecting approved `analytics` views only. Treat
-effective-access questions, chat integration and platform aggregate-only agent
-setup as separate unfinished work, not capabilities supplied by this procedure.
+in the isolated workspace, selecting approved `analytics` views only. Follow
+[tenant metadata chat](tenant-data-agent.md) for migration 7, effective-access
+snapshot isolation, the published agent instructions and `TenantDataAgentId`.
+This analytics-only procedure does not enable chat by itself. Platform
+aggregate-only agent setup remains separate unfinished work.
+
+## Deployment component coverage
+
+| Component | Provision/update path | Required operator gate |
+| --- | --- | --- |
+| Management capacity/workspace, transactional SQL Database, Entra sign-in app, Key Vault/NSP, two managed identities and Linux B1 app | Full `Deploy.ps1`; deterministic external pins | Explicit infrastructure/grant/cost approval; no automatic capacity resume |
+| Transactional SQL schema and runtime DML | Full deployment; explicit migration command for app-only updates | Current migrations, including version 7 for chat; no startup migration |
+| Compiled frontend/backend, MCP SDK, fixed sample and six-report demo assets/license | Both full deployment and app-only Linux ZIP | Tests/build, production dependency imports, deployed hashes/health |
+| Analytics workspace/group, tenant memberships and endpoint RLS/views | `Initialize-Analytics.ps1` or full `Deploy.ps1 -EnableAnalytics` | SQL replication, independent security setup and real-principal isolation checks |
+| Management database item Read-only sharing to analytics group | Fabric portal | All extra permission boxes unchecked; propagation/inherited-access review |
+| One shared agent on Preview runtime, logical SQLDatabase source, six views/43 columns, instructions/examples | `Initialize-TenantAgent.ps1` | Prior isolation checks, Preview selected in Fabric, reviewed staging, explicit `-Publish`, live answer comparisons |
+| Runtime chat pin | External `App.TenantDataAgentId`; approved cloud `App__TenantDataAgentId` setting | Published-agent verification before enabling; full deployment preserves/verifies existing pin |
+| Fabric SPN/embedding and AI/cross-geo tenant settings, consent and licensing | Fabric/Entra administrators | Not bypassed or assumed by scripts |
+| Customer workspaces, dedicated tenant principals, report/model publication and optional demo installation | Application's explicit tenant-provisioning/administration flows | Not seeded/adopted by environment deployment |
+
+Full deployment leaves chat disabled when no agent is pinned and never authors
+or publishes shared-agent changes as a side effect. A complete new environment
+therefore has operator-controlled analytics/agent phases after baseline app
+deployment and tenant onboarding. Keep agent rollout and app rollout distinct:
+an application ZIP cannot repair or publish a Fabric source, and publishing a
+source cannot ship a backend/date-context or drawer change.
+Preview selection is captured when the agent is published. The script requires
+Preview before staged changes and before publication, and full deployment
+verifies the published runtime without changing it. The public REST settings
+API does not document a runtime setter; select Preview explicitly in Fabric
+(new agents default to Standard), then rerun staging/publication. See
+[runtime preservation](tenant-data-agent.md#runtime-selection-and-preservation).
 
 ## Recovery and operating constraints
 
@@ -353,6 +406,15 @@ setup as separate unfinished work, not capabilities supplied by this procedure.
 - **Interrupted tenant setup/import:** reopen checkpoints and use the original
   authorized operator's explicit retry after lease expiry. Reconcile unknown
   resource/import outcomes; do not replay writes or delete partial resources.
+- **Interrupted agent write:** inspect the external
+  `Deployment.PendingTenantAgentOperation` and the same Fabric operation/state.
+  Full deployment/initialization and agent authoring stop until explicitly
+  reconciled. The read-only agent verifier remains available. Do not discard
+  this journal or blindly republish/recreate.
+- **Agent runtime drift:** Standard or unrecognized runtime metadata fails the
+  agent/deployment verifier. Review staging and published runtime selections,
+  restore the required Preview selection with explicit publication approval,
+  then rerun verification; do not silently downgrade as a recovery measure.
 - **Usage investigation:** management SQL `app.ReportRequests` contains initial
   attempts, `app.ReportRenders` completed initial render timings, and `app.Audit`
   operational audit. Tracking is best-effort, not CU/billing data; user-level

@@ -21,6 +21,7 @@ const schema = z.object({
   ManagementCapacityId: z.union([z.literal(""), z.uuid()]).default(""),
   ManagementCapacityResourceId: z.string().default(""),
   AgentWorkspaceId: z.union([z.literal(""), z.uuid()]).default(""),
+  TenantDataAgentId: z.union([z.literal(""), z.uuid()]).default(""),
   AnalyticsReaderGroupId: z.union([z.literal(""), z.uuid()]).default(""),
   AnalyticsReaderGroupName: z.string().max(128).default(""),
   AnalyticsEndpointId: z.union([z.literal(""), z.uuid()]).default(""),

@@ -1,0 +1,26 @@
+[
+  {
+    "question": "Which users are the most active for the last week?",
+    "query": "SELECT TOP(10) r.UserId,MAX(r.UserDisplayName) AS UserDisplayName,COUNT(*) AS CompletedRenders,MIN(w.FromUtc) AS WindowStartUtc,MAX(w.ToUtc) AS WindowEndUtc FROM analytics.Renders r CROSS JOIN (SELECT DATEADD(day,-7,SYSUTCDATETIME()) AS FromUtc,SYSUTCDATETIME() AS ToUtc) w WHERE r.ServerReceivedAt>=w.FromUtc AND r.ServerReceivedAt<w.ToUtc GROUP BY r.UserId ORDER BY CompletedRenders DESC,r.UserId"
+  },
+  {
+    "question": "How many failed report requests did each user have in the last week?",
+    "query": "SELECT UserId,MAX(UserDisplayName) AS UserDisplayName,COUNT(*) AS FailedRequests FROM analytics.Requests WHERE Status='Failed' AND ServerReceivedAt>=DATEADD(day,-7,SYSUTCDATETIME()) AND ServerReceivedAt<SYSUTCDATETIME() GROUP BY UserId ORDER BY FailedRequests DESC,UserId"
+  },
+  {
+    "question": "Which reports were used most frequently in the last 30 days?",
+    "query": "SELECT TOP(10) ReportId,MAX(ReportName) AS ReportName,COUNT(*) AS CompletedRenders FROM analytics.Renders WHERE ServerReceivedAt>=DATEADD(day,-30,SYSUTCDATETIME()) GROUP BY ReportId ORDER BY CompletedRenders DESC,ReportId"
+  },
+  {
+    "question": "Which reports have no completed renders in the last 30 days, including never-used reports?",
+    "query": "SELECT p.ReportId,p.Name,p.Published FROM analytics.Reports p WHERE p.Deleted=0 AND NOT EXISTS(SELECT 1 FROM analytics.Renders r WHERE r.ReportId=p.ReportId AND r.ServerReceivedAt>=DATEADD(day,-30,SYSUTCDATETIME())) ORDER BY p.Name,p.ReportId"
+  },
+  {
+    "question": "Which reports can users view according to the permission snapshot?",
+    "query": "SELECT UserId,UserDisplayName,ReportId,ReportName,CanView,CanEdit,CanCopy,ComputedAt FROM analytics.EffectiveReportAccess WHERE CanView=1 ORDER BY UserDisplayName,UserId,ReportName,ReportId"
+  },
+  {
+    "question": "What is the daily render performance trend over the last 30 days?",
+    "query": "SELECT ReportId,MAX(ReportName) AS ReportName,CONVERT(date,ServerReceivedAt) AS DayUtc,COUNT(*) AS CompletedRenders,AVG(CONVERT(float,DurationMs))/1000.0 AS AverageEndToEndSeconds FROM analytics.Renders WHERE ServerReceivedAt>=DATEADD(day,-30,SYSUTCDATETIME()) GROUP BY ReportId,CONVERT(date,ServerReceivedAt) ORDER BY DayUtc,ReportId"
+  }
+]

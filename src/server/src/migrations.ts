@@ -138,5 +138,36 @@ export async function migrate(db: Database) {
         );
         INSERT app.SchemaVersions(Version) VALUES(6);
       END`);
+    await tx.query(`
+      IF NOT EXISTS(SELECT 1 FROM app.SchemaVersions WHERE Version=7)
+      BEGIN
+        CREATE TABLE app.AgentReportAccess (
+          TenantId uniqueidentifier NOT NULL,
+          UserId uniqueidentifier NOT NULL, ReportId uniqueidentifier NOT NULL,
+          UserDisplayName nvarchar(200) NOT NULL, ReportName nvarchar(200) NOT NULL,
+          PermissionMask int NOT NULL, CanView bit NOT NULL, CanEdit bit NOT NULL, CanCopy bit NOT NULL,
+          SnapshotId uniqueidentifier NOT NULL, ComputedAt datetime2 NOT NULL,
+          PRIMARY KEY(TenantId,UserId,ReportId)
+        );
+        CREATE TABLE app.AgentConversations (
+          Id uniqueidentifier NOT NULL PRIMARY KEY,
+          TenantId uniqueidentifier NOT NULL, UserId uniqueidentifier NOT NULL,
+          ClientId uniqueidentifier NOT NULL, ObjectId uniqueidentifier NOT NULL,
+          AgentId uniqueidentifier NOT NULL, WorkspaceId uniqueidentifier NOT NULL,
+          EndpointId uniqueidentifier NOT NULL,
+          CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+          ExpiresAt datetime2 NOT NULL DEFAULT DATEADD(hour,8,SYSUTCDATETIME())
+        );
+        CREATE INDEX IX_AgentConversations_Owner ON app.AgentConversations(TenantId,UserId,ExpiresAt);
+        CREATE TABLE app.AgentMessages (
+          Id uniqueidentifier NOT NULL PRIMARY KEY,
+          ConversationId uniqueidentifier NOT NULL REFERENCES app.AgentConversations(Id) ON DELETE CASCADE,
+          Question nvarchar(2000) NOT NULL, Answer nvarchar(max) NULL CHECK(DATALENGTH(Answer)<=40000), SnapshotAt datetime2 NOT NULL,
+          Status nvarchar(20) NOT NULL CHECK(Status IN ('Pending','Succeeded','Failed')),
+          CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
+        );
+        CREATE UNIQUE INDEX IX_AgentMessages_Pending ON app.AgentMessages(ConversationId) WHERE Status='Pending';
+        INSERT app.SchemaVersions(Version) VALUES(7);
+      END`);
   });
 }

@@ -1,0 +1,8 @@
+{
+  "Tenants": ["TenantId", "Name"],
+  "Users": ["TenantId", "UserId", "DisplayName", "IsTenantAdmin"],
+  "Reports": ["TenantId", "ReportId", "Name", "Published", "Deleted"],
+  "Requests": ["TenantId", "RequestId", "UserId", "ReportId", "RenderId", "ReportName", "UserDisplayName", "Mode", "RequestedAt", "ServerReceivedAt", "Status"],
+  "Renders": ["TenantId", "RenderId", "UserId", "ReportId", "ReportName", "UserDisplayName", "Mode", "RequestedAt", "ServerReceivedAt", "DurationMs"],
+  "EffectiveReportAccess": ["TenantId", "UserId", "ReportId", "UserDisplayName", "ReportName", "PermissionMask", "CanView", "CanEdit", "CanCopy", "SnapshotId", "ComputedAt"]
+}

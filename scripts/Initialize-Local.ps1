@@ -29,6 +29,9 @@ if (-not $configuration.ContainsKey('Deployment')) { $configuration.Deployment=@
 Assert-DeploymentConfiguration $configuration $names
 $secretStoreDescription=if ($UseLocalSecrets) { 'private external local secret file (development only)' } else { "Key Vault $($names.VaultName)" }
 if (-not $PSCmdlet.ShouldProcess("$ResourceGroup in $Location; $secretStoreDescription; management workspace $($names.ManagementWorkspaceName)", "Provision dedicated billable Fabric $ManagementCapacitySku capacity and SQL Database, credential store, and Entra sign-in application; no App Service or customer workspace")) { return }
+if ($configuration.Deployment['PendingTenantAgentOperation']) {
+    throw 'Reconcile PendingTenantAgentOperation before initialization; unresolved agent operation state must not be discarded.'
+}
 if ($UseKeyVaultPerimeter -and $UseLocalSecrets) { throw 'Choose local development secrets or a Key Vault perimeter, not both.' }
 if ($DeferSecrets -and (-not $UseKeyVaultPerimeter -or $UseLocalSecrets -or $RotateWebSecret -or $DeploymentAddressPrefixes)) {
     throw 'Deferred Azure secret initialization requires a Key Vault perimeter, no deployment-source rule, and no local secrets or local credential rotation.'
@@ -147,12 +150,13 @@ $configuration.App=@{
     SubscriptionId=$account.id; ResourceGroup=$ResourceGroup; AzureLocation=$Location; SqlServer=$fabric.App.SqlServer;
     SqlDatabase=$fabric.App.SqlDatabase; PublicOrigin='http://localhost:3000'; Port=3000;
     ManagementWorkspaceId=$fabric.App.ManagementWorkspaceId; ManagementCapacityId=$fabric.App.ManagementCapacityId;
+    TenantDataAgentId='';
     ManagementCapacityResourceId=$fabric.App.ManagementCapacityResourceId;
     AutoResumeCapacities=($EnableCapacityAutoResume.IsPresent -or $configuration.App['AutoResumeCapacities'] -eq $true);
     RuntimeManagedIdentityClientId=''; ProvisioningManagedIdentityClientId='';
     ServicePrincipalGroupId=$(if ($ServicePrincipalGroupId) { $ServicePrincipalGroupId } elseif ($configuration.App['ServicePrincipalGroupId']) { $configuration.App['ServicePrincipalGroupId'] } else { '' })
 }
-foreach ($key in @('AgentWorkspaceId','AnalyticsReaderGroupId','AnalyticsReaderGroupName','AnalyticsEndpointId','AnalyticsSqlServer','AnalyticsSqlDatabase')) {
+foreach ($key in @('AgentWorkspaceId','TenantDataAgentId','AnalyticsReaderGroupId','AnalyticsReaderGroupName','AnalyticsEndpointId','AnalyticsSqlServer','AnalyticsSqlDatabase')) {
     if ($previousApp.ContainsKey($key)) { $configuration.App[$key]=$previousApp[$key] }
 }
 $configuration.Deployment=@{} + $fabric.Deployment

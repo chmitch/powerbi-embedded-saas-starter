@@ -382,6 +382,24 @@ days. User/report counts reflect current metadata, including unpublished
 nondeleted reports. The platform's total users also includes platform-only users.
 These are usage metrics, not Fabric CU consumption or Azure billing.
 
+Use **Metadata chat** at the bottom right of Tenant Insights to open the
+right-side chat panel after an operator has
+[configured the Fabric Data Agent](tenant-data-agent.md).
+Ask about report usage, users, timestamped effective report access or performance.
+It does not query report business data or follow the chart date filter: put dates
+in the question. Examples fill the draft but never submit automatically.
+AI answers can be incorrect; access snapshots do not verify live cloud availability.
+For relative questions the backend supplies UTC rolling-week/7-day and 30-day
+bounds; explicit dates take precedence. Check the returned window as well as
+counts. Failed-request answers count status `Failed`, not unconfirmed attempts;
+raw exception messages/stack traces are not exposed to the agent.
+Use **New chat / clear history** to delete your current server-side conversation.
+Chats expire after eight hours; subsequent activity purges expired records.
+Closing the panel with its close button, Escape or the backdrop keeps the draft
+and conversation, including pending answers. Leaving Insights starts a new chat.
+Do not enter secrets. Failed requests are not
+automatically replayed. Platform administration alone grants no chat access.
+
 Migration 5 adds `app.ReportRequests`. Initial requests for known reports are
 recorded before embed authorization, including failed requests. The request
 history distinguishes completed renders, backend embed failures and unconfirmed

@@ -50,6 +50,7 @@ configured linter, or CI workflow.
 | `scripts` | Initialization, full Azure provisioning/deployment, mocked regressions, diagrams |
 | `samples\Store Sales.pbix` | Fixed backend-only sample for setup/tenant-admin import |
 | `samples\demo` | Six verified Microsoft PBIX files and license for the optional sample-data package |
+| `samples\tenant-metadata-agent` | Reviewed shared-agent instructions, SQL examples and exact source view/column allowlist |
 | `docs` | Developer/operator/admin guides, generated diagrams and icon attribution |
 
 The [architecture component map](../ARCHITECTURE.md#code-and-component-map)
@@ -110,6 +111,7 @@ node --import tsx --test .\src\server\test\authorization.test.ts .\src\server\te
 | Analytics principal mapping, endpoint RLS and grants | `analytics-security`, types/build, script checks; real tenant-principal endpoint verification before enabling queries |
 | Report lifecycle helpers | `embedding-contract`, types/build, real-browser checks for SDK behavior |
 | Request/render tracking or insight charts | `report-requests`, `report-renders`, `insights`, `tenant-analytics`, `analytics-security`, types/build |
+| Tenant metadata chat | `agent-access`, `fabric-agent`, `tenant-agent`, `agent-http`, `analytics-security`, types/build and browser chat flows |
 | Provisioning/sample imports | `provisioning`, `sample`, `tenant-sample-http`, `setup-http` |
 | Capacity/policy/repair | `capacity-management`, `capacity-http`, `capacity-policy`, `capacity-recovery`, `tenant-remediation` |
 | Script/config/network/package behavior | `scripts\Test-Scripts.ps1`; application tests if contracts also change |
@@ -295,6 +297,48 @@ Real-browser validation must cover the actual SDK/UI contract when mocks cannot.
 Use explicit authorization and the operations guide for production checks.
 
 ## High-risk implementation details
+
+### Tenant metadata agent
+
+See [setup, source instructions, limits and API](tenant-data-agent.md).
+Migration 7 stores deterministic effective-access snapshots and user/tenant-bound
+conversations/messages. `agent-access.ts` uses canonical permission/embedding
+helpers; unchanged access retains its snapshot version/time for replication.
+`tenant-agent.ts` verifies the mirrored version as the tenant principal before
+claiming a question. `fabric-agent.ts` uses the official MCP SDK, a server-pinned
+streamable HTTP endpoint, discovered single question tool and Fabric token scope.
+It never uses retired Assistants threads/runs or a shared managed identity.
+
+POST accepts only `{conversationId,requestId,question}`. A successful retained
+request is deduplicated; pending/failed requests are never resubmitted.
+History is server-owned, not browser-supplied. Keep current-role checks,
+principal/configuration pinning, response withholding after revocation, strict
+CSRF and plain-text rendering when changing this flow. Tests use actual MCP SDK
+handshakes over mocked HTTP; they do not prove live Fabric grants or publication.
+
+The backend supplies one UTC reference and explicit rolling 7/30-day bounds to
+ground relative dates; explicit dates in the question take precedence. Tests
+cover year and leap-day boundaries with retained misleading history. This does
+not make model answers deterministic: compare actual UTC windows and results to
+tenant-principal SQL after changing either prompts or published guidance.
+
+`scripts\Initialize-TenantAgent.ps1` uses supported staging/source APIs, not
+hand-authored Warehouse definitions or retired Assistants APIs. Default operation
+is staging only, `-Publish` is explicit, and `-VerifyOnly` makes no writes.
+The accepted runtime is Preview. Read settings expose
+`experimental.enableExperimentalFeatures`; checks require Boolean `true` in
+staging before changes/publication and in the published configuration during
+verification. Runtime selection remains a documented portal/SDK step, not a
+guessed REST write. Mocks test Standard/missing/malformed values, staged/published
+drift and a runtime reset during instruction updates.
+`scripts\Test-Scripts.ps1` includes `Test-TenantAgent.ps1` and covers creation,
+LROs, reruns, unexpected scope, publication, read-only verification and
+uncertain-write journals with mocked Fabric responses. It also checks deployed
+chat modules/MCP dependencies and preservation of configured agent pins.
+These checks do not publish or test the agent in Azure. Operator commands and
+the live two-tenant acceptance checks are in the agent runbook.
+
+### Other boundaries
 
 Detailed contracts live in architecture and administration rather than the
 automatically loaded instructions. When touching these areas:

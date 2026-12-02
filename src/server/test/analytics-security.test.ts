@@ -2,7 +2,7 @@ import { it, type TestContext } from "node:test";
 import sql from "mssql";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { analyticsConfigured, AnalyticsProvisioner, isAnalyticsSelectDenied, mapAnalyticsPrincipal, setupAnalyticsSecurity } from "../src/analytics-security.js";
+import { analyticsConfigured, analyticsPredicate, AnalyticsProvisioner, isAnalyticsSelectDenied, mapAnalyticsPrincipal, setupAnalyticsSecurity } from "../src/analytics-security.js";
 import { config } from "../src/config.js";
 import type { Repository } from "../src/repository.js";
 import type { AzureServices } from "../src/azure.js";
@@ -69,9 +69,9 @@ it("reuses the tenant principal, configures only Contributor access in the agent
     error => error instanceof AppError && error.code === "AnalyticsPermissionsTooBroad");
 });
 
-function endpoint(context: TestContext, options: { missing?: boolean; changed?: boolean; disabled?: boolean; existing?: boolean } = {}) {
+function endpoint(context: TestContext, options: { missing?: boolean; changed?: boolean; disabled?: boolean; existing?: boolean; legacy?: boolean } = {}) {
   const writes: string[] = [];
-  const tables = ["Tenants", "Users", "Content", "Nodes", "Grants", "ReportRequests", "ReportRenders"];
+  const tables = ["Tenants", "Users", "Content", "Nodes", "Grants", "ReportRequests", "ReportRenders", "AgentReportAccess"];
   context.mock.method(sql.ConnectionPool.prototype, "connect", async function () { return this; });
   context.mock.method(sql.ConnectionPool.prototype, "close", async () => {});
   context.mock.method(sql.ConnectionPool.prototype, "request", () => {
@@ -80,10 +80,11 @@ function endpoint(context: TestContext, options: { missing?: boolean; changed?: 
       query: async (text: string) => {
         let recordset: unknown[] = [];
         if (text === "SELECT DB_NAME() AS name") recordset = [{ name: pins.AnalyticsSqlDatabase }];
-        else if (text.startsWith("SELECT OBJECT_ID")) recordset = [{ id: options.missing ? null : 1 }];
+        else if (text.startsWith("SELECT OBJECT_ID")) recordset = [{ id: options.missing ? null : text.includes("'app.AgentReportAccess'") ? 7 : 1 }];
+        else if (text.startsWith("SELECT OBJECT_DEFINITION")) recordset = [{ definition: options.existing || options.legacy ? analyticsPredicate : null }];
         else if (text.includes("FROM sys.tables")) recordset = tables.map((_, id) => ({ id }));
-        else if (text.includes("FROM sys.security_policies") && (options.changed || options.disabled || options.existing)) {
-          recordset = tables.map((tableName, targetId) => ({
+        else if (text.includes("FROM sys.security_policies") && (options.changed || options.disabled || options.existing || options.legacy)) {
+          recordset = (options.legacy ? tables.slice(0, -1) : tables).map((tableName, targetId) => ({
             tableName, targetId, enabled: !options.disabled, predicateType: 0,
             definition: `([analytics].[TenantPrincipalPredicate]([${tableName === "Tenants" || options.changed ? "Id" : "TenantId"}]))`,
           }));
@@ -111,10 +112,12 @@ it("installs default-deny endpoint RLS before granting only curated views and de
   assert.match(writes[policy]!, /TenantPrincipalPredicate\(TenantId\) ON app.Users/);
   assert.match(writes[policy]!, /STATE=ON,SCHEMABINDING=ON/);
   assert.ok(writes.findIndex(text => text.startsWith("GRANT")) > policy);
-  assert.equal(writes.filter(text => text.startsWith("GRANT")).length, 5);
+  assert.equal(writes.filter(text => text.startsWith("GRANT")).length, 6);
   assert.ok(writes.filter(text => text.startsWith("GRANT")).every(text => text.includes("OBJECT::analytics.")));
   assert.ok(writes.includes("DENY SELECT ON OBJECT::app.AnalyticsPrincipalTenants TO [test-analytics-readers]"));
   assert.ok(writes.includes("DENY SELECT ON OBJECT::app.Sessions TO [test-analytics-readers]"));
+  assert.ok(writes.includes("DENY SELECT ON OBJECT::app.AgentMessages TO [test-analytics-readers]"));
+  assert.ok(writes.includes("DENY SELECT ON OBJECT::app.AgentConversations TO [test-analytics-readers]"));
 });
 
 it("refuses missing mirrored tables, disabled policies and predicates on the wrong tenant column before granting reads", async context => {
@@ -131,7 +134,17 @@ it("accepts SQL's parenthesized existing filter metadata without replacing an ac
   const { writes, credential } = endpoint(context, { existing: true });
   await setupAnalyticsSecurity(pins, credential);
   assert.equal(writes.filter(text => text.startsWith("CREATE SECURITY POLICY")).length, 0);
-  assert.equal(writes.filter(text => text.startsWith("GRANT")).length, 5);
+  assert.equal(writes.filter(text => text.startsWith("GRANT")).length, 6);
+});
+
+it("extends only the known enabled seven-table policy with snapshot isolation before exposing effective access", async context => {
+  const { writes, credential } = endpoint(context, { legacy: true });
+  await setupAnalyticsSecurity(pins, credential);
+  const extension = writes.findIndex(text => text.startsWith("ALTER SECURITY POLICY"));
+  assert.ok(extension >= 0);
+  assert.match(writes[extension]!, /TenantPrincipalPredicate\(TenantId\) ON app.AgentReportAccess/);
+  assert.ok(writes.findIndex(text => text.includes("GRANT SELECT ON OBJECT::analytics.EffectiveReportAccess")) > extension);
+  assert.equal(writes.filter(text => text.startsWith("CREATE SECURITY POLICY") || text.includes("DROP SECURITY POLICY")).length, 0);
 });
 
 it("rejects inherited management-workspace group access before adding tenant permissions", async context => {
