@@ -169,5 +169,43 @@ export async function migrate(db: Database) {
         CREATE UNIQUE INDEX IX_AgentMessages_Pending ON app.AgentMessages(ConversationId) WHERE Status='Pending';
         INSERT app.SchemaVersions(Version) VALUES(7);
       END`);
+    await tx.query(`
+      IF NOT EXISTS(SELECT 1 FROM app.SchemaVersions WHERE Version=8)
+      BEGIN
+        CREATE TABLE app.PlatformAgentSnapshot (
+          Id int NOT NULL PRIMARY KEY CHECK(Id=1), SnapshotId uniqueidentifier NOT NULL,
+          ComputedAt datetime2 NOT NULL, FromDate date NOT NULL, ThroughDate date NOT NULL,
+          TenantRows int NOT NULL, DailyRows int NOT NULL
+        );
+        CREATE TABLE app.PlatformAgentTenants (
+          TenantId uniqueidentifier NOT NULL PRIMARY KEY, TenantName nvarchar(200) NOT NULL,
+          Status nvarchar(40) NOT NULL, HasWorkspace bit NOT NULL, LastCheckedAt datetime2 NULL,
+          Users int NOT NULL, Reports int NOT NULL, SnapshotId uniqueidentifier NOT NULL
+        );
+        CREATE TABLE app.PlatformAgentDailyUsage (
+          TenantId uniqueidentifier NOT NULL, DayUtc date NOT NULL,
+          Requests int NOT NULL, FailedRequests int NOT NULL, UnconfirmedRequests int NOT NULL,
+          CompletedRenders int NOT NULL, TotalDurationMs bigint NOT NULL, SnapshotId uniqueidentifier NOT NULL,
+          PRIMARY KEY(TenantId,DayUtc)
+        );
+        CREATE TABLE app.PlatformAgentConversations (
+          Id uniqueidentifier NOT NULL PRIMARY KEY, UserId uniqueidentifier NOT NULL,
+          ClientId uniqueidentifier NOT NULL, ObjectId uniqueidentifier NOT NULL, SecretName nvarchar(127) NOT NULL,
+          AgentId uniqueidentifier NOT NULL, WorkspaceId uniqueidentifier NOT NULL, EndpointId uniqueidentifier NOT NULL,
+          ContextHash char(64) NOT NULL,
+          ExpiresAt datetime2 NOT NULL DEFAULT DATEADD(hour,8,SYSUTCDATETIME())
+        );
+        CREATE INDEX IX_PlatformAgentConversations_Owner ON app.PlatformAgentConversations(UserId,ExpiresAt);
+        CREATE TABLE app.PlatformAgentMessages (
+          Id uniqueidentifier NOT NULL PRIMARY KEY,
+          ConversationId uniqueidentifier NOT NULL REFERENCES app.PlatformAgentConversations(Id) ON DELETE CASCADE,
+          Question nvarchar(2000) NOT NULL, Answer nvarchar(max) NULL CHECK(DATALENGTH(Answer)<=40000),
+          SnapshotAt datetime2 NOT NULL,
+          Status nvarchar(20) NOT NULL CHECK(Status IN ('Pending','Succeeded','Failed')),
+          CreatedAt datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
+        );
+        CREATE UNIQUE INDEX IX_PlatformAgentMessages_Pending ON app.PlatformAgentMessages(ConversationId) WHERE Status='Pending';
+        INSERT app.SchemaVersions(Version) VALUES(8);
+      END`);
   });
 }

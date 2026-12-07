@@ -27,8 +27,50 @@ $whatIfConfig=Join-Path ([IO.Path]::GetTempPath()) "pbi-whatif-$([Guid]::NewGuid
 & "$PSScriptRoot\Initialize-Analytics.ps1" -ConfigurationPath $whatIfConfig -WhatIf
 & "$PSScriptRoot\Initialize-TenantAgent.ps1" -ConfigurationPath $whatIfConfig -Publish -WhatIf
 & "$PSScriptRoot\Initialize-TenantAgent.ps1" -ConfigurationPath $whatIfConfig -VerifyOnly -WhatIf
+& "$PSScriptRoot\Initialize-PlatformAgent.ps1" -ConfigurationPath $whatIfConfig -Publish -WhatIf
+& "$PSScriptRoot\Initialize-PlatformAgent.ps1" -ConfigurationPath $whatIfConfig -VerifyOnly -WhatIf
+& "$PSScriptRoot\Setup.ps1" -NamePrefix pbitest -ConfigurationPath $whatIfConfig -PublishAgents -WhatIf
 if (Test-Path -LiteralPath $whatIfConfig) { throw 'WhatIf wrote deployment configuration.' }
 Write-Output 'PowerShell parsing, configuration path guard, and no-provision WhatIf checks passed.'
+
+function Test-MockedTokenCaching {
+    $state=@{Context='operator-a';Calls=0;RestCalls=0}
+    function Get-ServiceTokenProfileKey { return $state.Context }
+    function Invoke-AzJson {
+        $state.Calls++
+        return @{accessToken='test-only-token';expires_on=[DateTimeOffset]::UtcNow.AddHours(1).ToUnixTimeSeconds()}
+    }
+    $script:ServiceTokenCache.Clear()
+    $null=Get-ServiceToken 'https://api.fabric.microsoft.com'
+    $null=Get-ServiceToken 'https://api.fabric.microsoft.com'
+    if ($state.Calls -ne 1) { throw 'Repeated Fabric calls did not reuse a valid token.' }
+    $null=Get-ServiceToken 'https://graph.microsoft.com'
+    if ($state.Calls -ne 2) { throw 'Token caching mixed API audiences.' }
+    $state.Context='operator-b'
+    $null=Get-ServiceToken 'https://api.fabric.microsoft.com'
+    if ($state.Calls -ne 3) { throw 'Token caching mixed account contexts.' }
+    $script:ServiceTokenCache['operator-b|https://api.fabric.microsoft.com'].ExpiresAt=[DateTimeOffset]::UtcNow.AddMinutes(4)
+    $null=Get-ServiceToken 'https://api.fabric.microsoft.com'
+    if ($state.Calls -ne 4) { throw 'A near-expiry token was reused.' }
+    $state.Context=''
+    $null=Get-ServiceToken 'https://api.fabric.microsoft.com'
+    $null=Get-ServiceToken 'https://api.fabric.microsoft.com'
+    if ($state.Calls -ne 6) { throw 'Tokens were cached without a verified account context.' }
+    function Invoke-RestMethod {
+        $state.RestCalls++
+        $failure=[Exception]::new('Test-only unauthorized response')
+        $failure | Add-Member -NotePropertyName Response -NotePropertyValue @{StatusCode=401}
+        throw $failure
+    }
+    $rejected=$false
+    try { Invoke-PrivateRest 'https://api.fabric.microsoft.com/v1/workspaces' 'test-only-token' POST @{} }
+    catch { $rejected=$true }
+    if (-not $rejected -or $state.RestCalls -ne 1 -or $script:ServiceTokenCache.Count) {
+        throw 'Unauthorized mutations were replayed or left cached credentials active.'
+    }
+    Write-Output 'Scoped in-memory token reuse, audience/account separation, expiry, unknown-context and no-write-replay checks passed.'
+}
+Test-MockedTokenCaching
 
 $names=Get-DeploymentNames -NamePrefix cgm
 if ($names.ResourceGroup -ne 'cgm-pbiembedded-rg' -or $names.SqlDatabaseName -ne 'cgm-pbiembedded-configdb' -or $names.VaultName -ne 'cgm-pbiembedded-kv') {
@@ -327,14 +369,27 @@ function Test-MockedLocalProvisioning {
             AnalyticsEndpointId='cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd'
             AnalyticsSqlServer='unit-test.datawarehouse.fabric.microsoft.com'
             AnalyticsSqlDatabase='pbitest-pbiembedded-configdb'
+            PlatformAgentWorkspaceId='16161616-1616-4616-8616-161616161616'
+            PlatformDataAgentId='17171717-1717-4717-8717-171717171717'
+            PlatformAgentClientId='18181818-1818-4818-8818-181818181818'
+            PlatformAgentObjectId='19191919-1919-4919-8919-191919191919'
+            PlatformAgentSecretName='pbitest-platform-agent'
+            PlatformAnalyticsReaderGroupId='20202020-2020-4020-8020-202020202020'
+            PlatformAnalyticsReaderGroupName='pbitest-platform-readers'
         }
         $withAnalytics=@{ App=@{} + $config.App; Deployment=@{} + $config.Deployment }
+        $withAnalytics.Deployment.ChatSetup=@{Version=1;Phase='Preparing';Steps=@{Application='test'}}
+        $withAnalytics.Deployment.PlatformAgentApplicationObjectId='21212121-2121-4121-8121-212121212121'
         foreach ($key in $analyticsPins.Keys) { $withAnalytics.App[$key]=$analyticsPins[$key] }
         Save-SafeConfiguration $file $withAnalytics
         $null=& "$PSScriptRoot\Initialize-Local.ps1" @parameters 6>&1
         $reinitialized=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
         foreach ($key in $analyticsPins.Keys) {
             if ($reinitialized.App[$key] -cne $analyticsPins[$key]) { throw "Initialization discarded the existing $key pin." }
+        }
+        if ($reinitialized.Deployment.ChatSetup.Steps.Application -cne 'test' -or
+            $reinitialized.Deployment.PlatformAgentApplicationObjectId -cne $withAnalytics.Deployment.PlatformAgentApplicationObjectId) {
+            throw 'Initialization discarded the resumable setup checkpoint or platform application pin.'
         }
         Save-SafeConfiguration $file $config
         Save-SafeConfiguration $file @{ App=@{}; Deployment=@{ Suffix='legacy'; NamePrefix='pbitest' } }
@@ -566,11 +621,17 @@ param($ConfigurationPath,[switch]$VerifyOnly,[switch]$Confirm)
 if (-not $VerifyOnly) { throw 'Deployment attempted to author or publish the agent.' }
 $state.AgentVerifications++
 '@
+            Set-Content -LiteralPath (Join-Path $fixture 'scripts\Initialize-PlatformAgent.ps1') -Value @'
+param($ConfigurationPath,[switch]$VerifyOnly,[switch]$Confirm)
+if (-not $VerifyOnly) { throw 'Deployment attempted to author or publish the platform agent.' }
+$state.AgentVerifications++
+'@
             Set-Content -LiteralPath (Join-Path $fixture 'scripts\Initialize-Analytics.ps1') -Value @'
 param($ConfigurationPath,[switch]$GrantGraphPermissions)
 '@
             $null=& $entry @deploy 6>&1
-            if ($state.AgentVerifications -ne 1 -or $state.Settings -notcontains "App__TenantDataAgentId=$($analyticsPins.TenantDataAgentId)") {
+            if ($state.AgentVerifications -ne 2 -or $state.Settings -notcontains "App__TenantDataAgentId=$($analyticsPins.TenantDataAgentId)" -or
+                $state.Settings -notcontains "App__PlatformAgentClientId=$($analyticsPins.PlatformAgentClientId)") {
                 throw 'Full deployment failed to verify and preserve the configured shared-agent pin.'
             }
             $agentConfig=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
@@ -580,6 +641,12 @@ param($ConfigurationPath,[switch]$GrantGraphPermissions)
             $rejected=$false
             try { $null=& $entry @deploy 6>&1 } catch { $rejected=$_.Exception.Message -like 'Reconcile PendingTenantAgentOperation*' }
             if (-not $rejected -or $state.AzureCalls -ne $calls) { throw 'Deployment discarded unresolved agent operation state.' }
+            $agentConfig.Deployment.Remove('PendingTenantAgentOperation')
+            $agentConfig.Deployment.PendingPlatformAgentOperation=@{Path='/test/pending';Method='POST';OperationId=''}
+            Save-SafeConfiguration $file $agentConfig
+            $rejected=$false
+            try { $null=& $entry @deploy 6>&1 } catch { $rejected=$_.Exception.Message -like 'Reconcile PendingPlatformAgentOperation*' }
+            if (-not $rejected -or $state.AzureCalls -ne $calls) { throw 'Deployment discarded unresolved platform agent operation state.' }
         } finally {
             $state.ForbidVaultData=$false
             Remove-Item Function:npm,Function:node,Function:Start-Sleep
@@ -726,5 +793,7 @@ function Test-MockedAnalyticsProvisioning {
 }
 Test-MockedAnalyticsProvisioning
 & "$PSScriptRoot\Test-TenantAgent.ps1"
+& "$PSScriptRoot\Test-TenantAgent.ps1" -Scope Platform
+& "$PSScriptRoot\Test-ChatSetup.ps1"
 Write-Output 'Mocked clean-start deployment, reruns, Azure-only secret bootstrap, obsolete local-IP rule removal, NSP enforcement, grants, packaging, health failures, and Fabric SQL/local-secret checks passed; no Azure requests were made.'
 

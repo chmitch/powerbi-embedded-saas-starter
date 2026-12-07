@@ -31,7 +31,8 @@ export const analyticsViews = {
 } as const;
 const targets = ["Tenants", "Users", "Content", "Nodes", "Grants", "ReportRequests", "ReportRenders", "AgentReportAccess"] as const;
 const sensitiveTables = ["Sessions", "Settings", "ProvisioningOperations", "Audit", "AnalyticsPrincipalTenants",
-  "AgentConversations", "AgentMessages"] as const;
+  "AgentConversations", "AgentMessages", "PlatformAgentSnapshot", "PlatformAgentTenants", "PlatformAgentDailyUsage",
+  "PlatformAgentConversations", "PlatformAgentMessages"] as const;
 export const analyticsPredicate = `CREATE FUNCTION analytics.TenantPrincipalPredicate(@TenantId uniqueidentifier)
   RETURNS TABLE WITH SCHEMABINDING AS RETURN
   SELECT 1 AS permitted FROM app.AnalyticsPrincipalTenants AS p
@@ -46,6 +47,8 @@ export function analyticsConfigured(config: AppConfig) {
   requireCondition(pins.every(Boolean), 409, "AnalyticsNotConfigured", "Complete the pinned analytics setup before provisioning tenants.");
   requireCondition(!sameId(config.AgentWorkspaceId, config.ManagementWorkspaceId), 409, "ProtectedManagementResource",
     "The data agent must not be hosted in the management workspace.");
+  requireCondition(!sameId(config.AgentWorkspaceId, config.PlatformAgentWorkspaceId), 409, "ProtectedManagementResource",
+    "Tenant and platform data agents require separate protected workspaces.");
   return true;
 }
 
@@ -97,6 +100,8 @@ export async function setupAnalyticsSecurity(config: AppConfig, credential: Toke
         "Required analytics tables have not replicated. Retry the same setup after checking Fabric replication.");
     }
     await pool.request().query("IF SCHEMA_ID('analytics') IS NULL EXEC('CREATE SCHEMA analytics')");
+    await pool.request().query("IF SCHEMA_ID('platform_analytics') IS NULL EXEC('CREATE SCHEMA platform_analytics AUTHORIZATION dbo')");
+    await pool.request().query(`DENY SELECT ON SCHEMA::platform_analytics TO ${group}`);
     const fn = await pool.request().query("SELECT OBJECT_DEFINITION(OBJECT_ID('analytics.TenantPrincipalPredicate')) AS definition");
     if (fn.recordset[0]?.definition) {
       requireCondition(normalize(fn.recordset[0].definition) === normalize(analyticsPredicate), 409, "AnalyticsPolicyChanged",
@@ -187,28 +192,30 @@ export class AnalyticsProvisioner {
     const config = this.azure.config;
     if (!analyticsConfigured(config)) return;
     const tenant = await this.repo.tenant(tenantId);
-    requireCondition(!sameId(tenant.WorkspaceId, config.AgentWorkspaceId), 409, "ProtectedManagementResource",
+    requireCondition(![config.AgentWorkspaceId, config.PlatformAgentWorkspaceId].some(id => sameId(tenant.WorkspaceId, id)), 409, "ProtectedManagementResource",
       "The data agent workspace cannot be adopted as a tenant workspace.");
     z.uuid().parse(tenant.EmbeddingObjectId);
     await mapAnalyticsPrincipal(this.repo.db, tenant);
     const token = await this.azure.provisioner.getToken("https://graph.microsoft.com/.default");
     requireCondition(token, 503, "ProvisioningIdentityUnavailable", "Analytics group authentication failed.");
-    const management = await this.fabric.operator<{ value: { identifier: string; principalType?: string }[] }>(
-      operatorToken, `/groups/${config.ManagementWorkspaceId}/users`);
-    requireCondition(!management.value.some(user => sameId(user.identifier, tenant.EmbeddingObjectId) ||
-      sameId(user.identifier, tenant.EmbeddingClientId)), 409, "AnalyticsPermissionsTooBroad",
-    "Tenant principal has management-workspace membership. Review and remove it explicitly before analytics setup.");
-    for (const workspaceGroup of management.value.filter(user => user.principalType === "Group")) {
-      let url: string | undefined = `https://graph.microsoft.com/v1.0/groups/${z.uuid().parse(workspaceGroup.identifier)}/transitiveMembers?$select=id&$top=999`;
-      for (let page = 0; url && page < 100; page++) {
-        requireCondition(url.startsWith("https://graph.microsoft.com/v1.0/"), 502, "AnalyticsMembershipInvalid",
-          "Unexpected Graph continuation URL; credentials were not forwarded.");
-        const members: { value: { id: string }[]; "@odata.nextLink"?: string } = await remoteJson(url, token.token);
-        requireCondition(!members.value.some(member => sameId(member.id, tenant.EmbeddingObjectId)),
-          409, "AnalyticsPermissionsTooBroad", "Tenant principal inherits management-workspace membership through a group.");
-        url = members["@odata.nextLink"];
+    for (const workspaceId of [config.ManagementWorkspaceId, config.PlatformAgentWorkspaceId].filter(Boolean)) {
+      const management = await this.fabric.operator<{ value: { identifier: string; principalType?: string }[] }>(
+        operatorToken, `/groups/${workspaceId}/users`);
+      requireCondition(!management.value.some(user => sameId(user.identifier, tenant.EmbeddingObjectId) ||
+        sameId(user.identifier, tenant.EmbeddingClientId)), 409, "AnalyticsPermissionsTooBroad",
+      "Tenant principal has protected management/platform-workspace membership. Review and remove it explicitly before analytics setup.");
+      for (const workspaceGroup of management.value.filter(user => user.principalType === "Group")) {
+        let url: string | undefined = `https://graph.microsoft.com/v1.0/groups/${z.uuid().parse(workspaceGroup.identifier)}/transitiveMembers?$select=id&$top=999`;
+        for (let page = 0; url && page < 100; page++) {
+          requireCondition(url.startsWith("https://graph.microsoft.com/v1.0/"), 502, "AnalyticsMembershipInvalid",
+            "Unexpected Graph continuation URL; credentials were not forwarded.");
+          const members: { value: { id: string }[]; "@odata.nextLink"?: string } = await remoteJson(url, token.token);
+          requireCondition(!members.value.some(member => sameId(member.id, tenant.EmbeddingObjectId)),
+            409, "AnalyticsPermissionsTooBroad", "Tenant principal inherits protected workspace membership through a group.");
+          url = members["@odata.nextLink"];
+        }
+        requireCondition(!url, 409, "AnalyticsMembershipInvalid", "Protected group membership enumeration exceeded its limit.");
       }
-      requireCondition(!url, 409, "AnalyticsMembershipInvalid", "Management group membership enumeration exceeded its limit.");
     }
     const group = `https://graph.microsoft.com/v1.0/groups/${config.AnalyticsReaderGroupId}/members`;
     let member = false;
@@ -266,6 +273,14 @@ export class AnalyticsProvisioner {
         try { await pool.request().query(`SELECT TOP(1) * FROM app.${table}`); }
         catch (error) { denied = isAnalyticsSelectDenied(error); }
         requireCondition(denied, 409, "AnalyticsPermissionsTooBroad", "Sensitive application table access was not explicitly denied.");
+      }
+      if (this.azure.config.PlatformAgentWorkspaceId) {
+        for (const view of ["Snapshot", "Tenants", "DailyUsage"]) {
+          let denied = false;
+          try { await pool.request().query(`SELECT TOP(1) * FROM platform_analytics.${view}`); }
+          catch (error) { denied = isAnalyticsSelectDenied(error); }
+          requireCondition(denied, 409, "AnalyticsPermissionsTooBroad", "Tenant principal platform-aggregate access was not explicitly denied.");
+        }
       }
       return { verified: true, viewsChecked: Object.keys(analyticsViews).length };
     } finally { await pool.close(); }

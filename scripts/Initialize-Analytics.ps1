@@ -27,7 +27,7 @@ if ($capacities.Count -ne 1 -or $capacities[0].state -ne 'Active') { throw 'Resu
 $marker="Data agents for $($names.BaseName); no management database or customer reports."
 if ($app['AgentWorkspaceId']) {
     $agent=Invoke-Fabric "/workspaces/$($app.AgentWorkspaceId)"
-    if ($agent.id -eq $app.ManagementWorkspaceId -or $agent.displayName -cne $names.AgentWorkspaceName -or $agent.description -cne $marker) {
+    if ($agent.id -in @($app.ManagementWorkspaceId,$app['PlatformAgentWorkspaceId']) -or $agent.displayName -cne $names.AgentWorkspaceName -or $agent.description -cne $marker) {
         throw 'Pinned agent workspace is missing, protected, renamed or not owned by this deployment.'
     }
 } else {
@@ -97,6 +97,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Build current server source and verify pinned SQL connectivity before setup.' }
     $tenants=@(($inventory -join "`n") | ConvertFrom-Json)
     $managementRoles=@(Get-FabricCollection "/workspaces/$($app.ManagementWorkspaceId)/roleAssignments")
+    if ($app['PlatformAgentWorkspaceId']) {
+        $managementRoles+=@(Get-FabricCollection "/workspaces/$($app.PlatformAgentWorkspaceId)/roleAssignments")
+    }
     foreach ($tenant in $tenants) {
         $id=[Guid]::Parse($tenant.EmbeddingObjectId).ToString()
         $principal=Invoke-Graph "/servicePrincipals/$($id)?`$select=id,appId"
@@ -156,4 +159,4 @@ Write-Host "Agent workspace: $($names.AgentWorkspaceName). Capacity reused; no c
 Write-Host "Share the management SQL database to group $($names.AnalyticsReaderGroupName) with Read only in Fabric; leave all additional permission boxes unchecked."
 Write-Host 'Item sharing requires a portal action and propagation can take two hours. SQL configuration is not proof of effective principal access.'
 if ($ResourcesOnly) { Write-Host 'Resources-only setup: migrations and SQL endpoint RLS have NOT been applied by this invocation.' }
-Write-Host 'After real tenant-principal isolation checks, use Initialize-TenantAgent.ps1 for explicit shared metadata-agent staging/publication. No agent was created or published here; platform-summary chat remains unimplemented.'
+Write-Host 'After real tenant-principal isolation checks, use Initialize-TenantAgent.ps1 for explicit shared metadata-agent staging/publication. No agent was created or published here. Platform aggregate chat has a separate identity/workspace/setup runbook.'

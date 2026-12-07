@@ -1,7 +1,8 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
 import * as models from "powerbi-models";
-import { bindReportLifecycle, embedErrorMessage, reportEmbedPermissions } from "../../web/src/embedding.js";
+import type { service } from "powerbi-client";
+import { bindReportLifecycle, bootstrapExistingReport, createReportPreloader, embedErrorMessage, reportEmbedPermissions } from "../../web/src/embedding.js";
 import { reportRenderMeasurement } from "../../web/src/report-render.js";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -114,4 +115,118 @@ it("measures only the first existing-report render from the original request, in
   recoveryStop();
   const editorStop = attach(true); handlers.get("loaded")!(); handlers.get("rendered")!();
   assert.equal(completed.length, 1); editorStop();
+});
+
+function preloadFixture(fail = false) {
+  let attempts = 0;
+  const frames: { listeners: Map<string, () => void>; removed: number }[] = [];
+  const warmup = createReportPreloader(() => {
+    attempts++;
+    if (fail) throw new Error("Preload unavailable");
+    const frame = {
+      listeners: new Map<string, () => void>(), removed: 0,
+      addEventListener(name: string, handler: () => void) { this.listeners.set(name, handler); },
+      removeEventListener(name: string, handler: () => void) { if (this.listeners.get(name) === handler) this.listeners.delete(name); },
+      remove() { this.removed++; },
+    };
+    frames.push(frame);
+    return frame as unknown as HTMLIFrameElement;
+  });
+  return { warmup, frames, attempts: () => attempts };
+}
+
+it("preloads once per session and cleans up its completed frame and listeners", context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { warmup, frames, attempts } = preloadFixture();
+  warmup.schedule(); warmup.schedule();
+  context.mock.timers.tick(200);
+  assert.equal(attempts(), 1);
+  frames[0]!.listeners.get("preloaded")!();
+  assert.equal(frames[0]!.removed, 1);
+  assert.equal(frames[0]!.listeners.size, 0);
+  warmup.schedule(); context.mock.timers.tick(20_000);
+  assert.equal(attempts(), 1);
+  warmup.reset(); warmup.schedule(); context.mock.timers.tick(200);
+  assert.equal(attempts(), 2);
+  warmup.reset();
+});
+
+it("opening content cancels scheduled or in-progress preload without delaying embedding", context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { warmup, frames, attempts } = preloadFixture();
+  warmup.schedule(); warmup.beginEmbedding(); context.mock.timers.tick(200);
+  assert.equal(attempts(), 0);
+  warmup.schedule(); context.mock.timers.tick(200);
+  assert.equal(attempts(), 0);
+  warmup.reset(); warmup.schedule(); context.mock.timers.tick(200);
+  warmup.beginEmbedding();
+  assert.equal(frames[0]!.removed, 1);
+  assert.equal(frames[0]!.listeners.size, 0);
+});
+
+it("preload failure is nonfatal and a stalled preload has bounded cleanup", context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const failed = preloadFixture(true);
+  failed.warmup.schedule();
+  assert.doesNotThrow(() => context.mock.timers.tick(200));
+  failed.warmup.schedule(); context.mock.timers.tick(200);
+  assert.equal(failed.attempts(), 1);
+  const stalled = preloadFixture();
+  stalled.warmup.schedule(); context.mock.timers.tick(200);
+  context.mock.timers.tick(15_000);
+  assert.equal(stalled.frames[0]!.removed, 1);
+  assert.equal(stalled.frames[0]!.listeners.size, 0);
+});
+
+it("late preload events cannot remove a new tenant session's frame", context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { warmup, frames } = preloadFixture();
+  warmup.schedule(); context.mock.timers.tick(200);
+  const late = frames[0]!.listeners.get("preloaded")!;
+  warmup.reset(); warmup.schedule(); context.mock.timers.tick(200);
+  late();
+  assert.equal(frames[1]!.removed, 0);
+  assert.equal(frames[1]!.listeners.size, 2);
+  warmup.reset();
+});
+
+function bootstrapFixture(fail = false) {
+  const calls: { element: HTMLElement; config: unknown }[] = [];
+  const resets: HTMLElement[] = [];
+  const client: Pick<service.Service, "bootstrap" | "reset"> = {
+    bootstrap(element, config) {
+      calls.push({ element, config });
+      if (fail) throw new Error("Bootstrap unavailable");
+      return {} as ReturnType<service.Service["bootstrap"]>;
+    },
+    reset(element) { resets.push(element); },
+  };
+  return { client, calls, resets };
+}
+
+it("bootstraps the actual regular-report container without credentials or stale report configuration", () => {
+  const { client, calls, resets } = bootstrapFixture();
+  const container = {} as HTMLElement;
+  assert.equal(bootstrapExistingReport(client, container,
+    "https://app.powerbi.com/reportEmbed?reportId=old&config=catalog-value"), true);
+  assert.equal(calls[0]!.element, container);
+  assert.deepEqual(Object.keys(calls[0]!.config as object).sort(), ["hostname", "settings", "type"]);
+  assert.equal(resets.length, 0);
+});
+
+it("skips bootstrap for creation, unknown URLs, other clouds and paginated reports", () => {
+  const { client, calls, resets } = bootstrapFixture();
+  for (const url of [undefined, null, "", "invalid", "http://app.powerbi.com/reportEmbed",
+    "https://other.example/reportEmbed", "https://app.powerbi.com/rdlEmbed"]) {
+    assert.equal(bootstrapExistingReport(client, {} as HTMLElement, url), false);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(resets.length, 0);
+});
+
+it("resets a failed bootstrap for ordinary embedding without replaying backend authorization", () => {
+  const { client, resets } = bootstrapFixture(true);
+  const container = {} as HTMLElement;
+  assert.equal(bootstrapExistingReport(client, container, base.embedUrl), false);
+  assert.deepEqual(resets, [container]);
 });

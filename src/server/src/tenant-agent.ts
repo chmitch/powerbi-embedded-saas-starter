@@ -45,7 +45,7 @@ export class TenantAgent {
     await this.authorize(actor, tenantId);
     requireCondition(this.configured(), 409, "AgentNotConfigured", "Publish and configure the tenant metadata data agent first.");
     const tenant = await this.repo.tenant(tenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     z.uuid().parse(tenant.EmbeddingClientId); z.uuid().parse(tenant.EmbeddingObjectId);
     requireCondition(tenant.SecretName, 409, "MissingIdentity", "Tenant analytics credentials are not configured.");
     const mapping = await this.repo.db.read(`SELECT TenantId FROM app.AnalyticsPrincipalTenants

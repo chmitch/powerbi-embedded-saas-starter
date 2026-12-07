@@ -115,7 +115,7 @@ export class CapacityManagement {
   async forTenant(tenantId: string, token: string): Promise<TenantCapacityStatus> {
     this.assertConfigured();
     const tenant = await this.repo.tenant(tenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     if (!tenant.WorkspaceId) return { capacity: null, issue: "No workspace is assigned. Complete tenant setup first." };
     const inventory = await this.inventory(token);
     const matches = inventory.value.filter(capacity => capacity.tenants.some(item => sameId(item.id, tenantId)));

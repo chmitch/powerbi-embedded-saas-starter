@@ -118,6 +118,10 @@ it("installs default-deny endpoint RLS before granting only curated views and de
   assert.ok(writes.includes("DENY SELECT ON OBJECT::app.Sessions TO [test-analytics-readers]"));
   assert.ok(writes.includes("DENY SELECT ON OBJECT::app.AgentMessages TO [test-analytics-readers]"));
   assert.ok(writes.includes("DENY SELECT ON OBJECT::app.AgentConversations TO [test-analytics-readers]"));
+  assert.ok(writes.includes("DENY SELECT ON SCHEMA::platform_analytics TO [test-analytics-readers]"));
+  for (const table of ["PlatformAgentSnapshot", "PlatformAgentTenants", "PlatformAgentDailyUsage", "PlatformAgentConversations", "PlatformAgentMessages"]) {
+    assert.ok(writes.includes(`DENY SELECT ON OBJECT::app.${table} TO [test-analytics-readers]`));
+  }
 });
 
 it("refuses missing mirrored tables, disabled policies and predicates on the wrong tenant column before granting reads", async context => {

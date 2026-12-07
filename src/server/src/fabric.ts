@@ -76,7 +76,7 @@ export class FabricService {
   }
   async importSample(id: string) {
     const tenant = await this.repo.tenant(id);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.WorkspaceId, 409, "MissingWorkspace", "Assign a tenant workspace before importing the sample.");
     const token = await this.runtimeToken(tenant);
     return remoteJson<SampleImport>(
@@ -85,7 +85,7 @@ export class FabricService {
   }
   async sampleImport(id: string, importId: string) {
     const tenant = await this.repo.tenant(id);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.WorkspaceId, 409, "MissingWorkspace", "The sample's tenant workspace is missing.");
     return this.operator<SampleImport>(await this.runtimeToken(tenant), `/groups/${tenant.WorkspaceId}/imports/${importId}`);
   }
@@ -99,7 +99,7 @@ export class FabricService {
     throw new AppError(409, "DiscoveryLimit", "Discovery exceeded the initial application's 50,000-workspace limit. Refine the deployment scope.");
   }
   async runtimeToken(tenant: Tenant) {
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.EmbeddingClientId && tenant.SecretName, 409, "MissingIdentity", "Provision this tenant's embedding service principal first.");
     const client = new ConfidentialClientApplication({
       auth: { clientId: tenant.EmbeddingClientId, clientSecret: await this.azure.secret(tenant.SecretName),
@@ -165,7 +165,7 @@ export class FabricService {
     requireCondition(this.azure.config.ManagementWorkspaceId, 409, "MissingManagementConfiguration",
       "Workspace access repair requires a pinned management workspace reference.");
     const tenant = await this.repo.tenant(id);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.WorkspaceId && tenant.EmbeddingObjectId, 409, "MissingConfiguration",
       "Complete tenant workspace and identity setup before repairing access.");
     requireCondition(sameId(workspaceId, tenant.WorkspaceId) && sameId(principalId, tenant.EmbeddingObjectId),

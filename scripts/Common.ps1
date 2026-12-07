@@ -1,6 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:RepositoryRoot = Split-Path $PSScriptRoot -Parent
+$script:ServiceTokenCache = @{}
 
 function Get-DeploymentNames {
     param([Parameter(Mandatory)][string]$NamePrefix, [string]$SolutionName='pbiembedded', [string]$ResourceGroup)
@@ -97,15 +98,72 @@ function Invoke-PrivateRest {
     } catch {
         $responseProperty = $_.Exception.PSObject.Properties['Response']
         $status = if ($responseProperty -and $null -ne $responseProperty.Value) { [int]$responseProperty.Value.StatusCode } else { 0 }
+        if ($status -eq 401) { $script:ServiceTokenCache.Clear() }
         if ($AllowNotFound -and $status -eq 404) { return $null }
         throw "Authenticated service operation failed (HTTP $status). Verify permissions, consent, RBAC propagation, and resource state. Sensitive request/response data was suppressed."
     }
 }
 
+function Get-ServiceTokenProfileKey {
+    try {
+        $directory=if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
+        $profile=Get-Content -LiteralPath (Join-Path $directory 'azureProfile.json') -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable
+        $accounts=@($profile.subscriptions | Where-Object { $_.isDefault })
+        if ($accounts.Count -ne 1) { return '' }
+        $account=$accounts[0]
+        if (-not $account.id -or -not $account.tenantId -or -not $account.user.name -or -not $account.environmentName) { return '' }
+        $identity=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(
+            "$($account.user.type):$($account.user.name)")))
+        return "$([IO.Path]::GetFullPath($directory))|$($account.environmentName)|$($account.tenantId)|$($account.id)|$identity"
+    } catch { return '' }
+}
+
 function Get-ServiceToken {
     param([Parameter(Mandatory)][string]$Resource)
+    $profile=Get-ServiceTokenProfileKey
+    $key="$profile|$Resource"
+    $cached=$script:ServiceTokenCache[$key]
+    if ($profile -and $cached -and $cached.ExpiresAt -gt [DateTimeOffset]::UtcNow.AddMinutes(5)) { return $cached.Token }
+    $script:ServiceTokenCache.Remove($key)
     $token = Invoke-AzJson @('account','get-access-token','--resource',$Resource)
+    if (-not $token['accessToken']) { throw 'Azure CLI returned no access token. No token was printed.' }
+    $expires=0L
+    if ($profile -and [long]::TryParse([string]$token['expires_on'],[ref]$expires)) {
+        $expiresAt=[DateTimeOffset]::FromUnixTimeSeconds($expires)
+        if ($expiresAt -gt [DateTimeOffset]::UtcNow.AddMinutes(5)) {
+            $script:ServiceTokenCache[$key]=@{Token=$token.accessToken;ExpiresAt=$expiresAt}
+        }
+    }
     return $token.accessToken
+}
+
+function Get-SetupOperationLabel {
+    param([string]$Path)
+    switch -Wildcard ($Path) {
+        '*/getDefinition' { return 'Reading agent definition' }
+        '*/updateDefinition' { return 'Updating Preview configuration' }
+        '*/staging/datasources' { return 'Adding SQL source' }
+        '*/staging/publish' { return 'Publishing agent' }
+        '*/dataAgents' { return 'Creating agent' }
+        '*/elements?*' { return 'Selecting approved view' }
+        '*/fewshots' { return 'Adding reviewed example' }
+        default { return 'Configuring resource' }
+    }
+}
+
+function Write-SetupOperationHeartbeat {
+    param([hashtable]$Configuration,[string]$ConfigurationPath,[hashtable]$Pending,[string]$Status,
+        [Diagnostics.Stopwatch]$Timer,[int]$Poll,[string]$Label)
+    if ($Status -notin @('NotStarted','Running','Succeeded','Failed','Cancelled','FetchingResult')) { $Status='Unknown' }
+    if ($Poll -eq 1 -or $Poll % 6 -eq 0 -or $Pending['Status'] -cne $Status) {
+        $Pending.Status=$Status
+        $Pending.Label=$Label
+        $Pending.LastCheckedAt=[DateTime]::UtcNow.ToString('o')
+        $Pending.PollCount=$Poll
+        $Pending.ElapsedSeconds=[Math]::Round($Timer.Elapsed.TotalSeconds,1)
+        Save-SafeConfiguration $ConfigurationPath $Configuration
+        Write-Host "[Setup operation] $Label`: $Status; $($Pending.ElapsedSeconds)s elapsed; poll $Poll."
+    }
 }
 
 function Assert-AppServiceQuota {
@@ -253,7 +311,18 @@ function Save-SafeConfiguration {
     $fullPath = Assert-ExternalConfigurationPath $Path
     $parent = Split-Path $fullPath -Parent
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    $Configuration | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $fullPath -Encoding utf8
+    $json = $Configuration | ConvertTo-Json -Depth 20
+    for ($attempt=0; $attempt -lt 5; $attempt++) {
+        try {
+            $json | Set-Content -LiteralPath $fullPath -Encoding utf8 -ErrorAction Stop
+            return
+        } catch {
+            $exception=$_.Exception
+            while ($exception.InnerException) { $exception=$exception.InnerException }
+            if (($exception.HResult -band 0xffff) -notin @(32,33) -or $attempt -eq 4) { throw }
+            Start-Sleep -Milliseconds (50 * ($attempt + 1))
+        }
+    }
 }
 
 function Set-VaultSecretSecurely {

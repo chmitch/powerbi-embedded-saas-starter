@@ -64,13 +64,22 @@ SQL and Key Vault are backend dependencies, never browser services.
 One shared application process remains a trust boundary across tenants, despite
 separate tenant embedding identities.
 
+The optional chat paths are separate from report embedding. The backend invokes
+one shared tenant agent as the requesting tenant's principal, or a separate
+platform agent as its dedicated principal. Their workspaces are isolated. Both
+query mirrored management SQL: tenant views enforce principal-bound RLS, while
+platform views expose only materialized fleet aggregates. Humans need application
+authorization, not direct agent access; the browser never calls either agent.
+
 ### Deployment layout
 
 ![Azure resource placement and Fabric capacity assignment](docs/architecture-deployment.svg)
 
 The first diagram explains **how the solution fits together**; this one explains **what is
 deployed and where compute is assigned**. Dashed arrows mean capacity assignment,
-not requests, network access, or authorization.
+not requests, network access, or authorization. Both optional agent workspaces
+reuse management capacity, not customer-report capacity; agent credentials and
+reader groups remain separate.
 
 Both views are pages in the [editable draw.io file](docs/architecture.drawio).
 They and the SVG previews are generated from
@@ -85,6 +94,7 @@ They and the SVG previews are generated from
 | Azure resource group | One Linux B1 plan/web app, two user-assigned managed identities, Key Vault/NSP, dedicated management F2, and any separately purchased customer Fabric capacities |
 | Management Fabric workspace | Transactional SQL Database holding application state; never a customer tenant |
 | Optional agent Fabric workspace | Data agent only, on management capacity; tenant principals may be Contributors here, never in the management workspace |
+| Optional platform-agent Fabric workspace | Separate aggregate-only agent, on management capacity; dedicated platform principal and explicit human operators only, never tenant principals |
 | Tenant Fabric workspace | One exclusive workspace per application tenant; reports/models and a dedicated embedding principal |
 | Microsoft Entra directory | Sign-in application, tenant applications/service principals, optional embedding security group, and directory users |
 | Power BI service | Issues backend-requested embed tokens and renders analytics in the browser iframe |
@@ -163,7 +173,9 @@ procedures are described in the corresponding sections below.
 | Optional analytics endpoint RLS, identity mapping and verification | `src\server\src\analytics-security.ts`, `scripts\Initialize-Analytics.ps1` |
 | Tenant-admin metadata chat, snapshots, MCP and right-side drawer | `src\server\src\agent-access.ts`, `tenant-agent.ts`, `fabric-agent.ts`; `src\web\src\tenant-agent.tsx` |
 | Explicit shared-agent staging/publication and read-only verification | `scripts\Initialize-TenantAgent.ps1`, `TenantAgent.ps1`, `samples\tenant-metadata-agent` |
-| Report viewer/authoring and lifecycle guards | `src\web\src\reports.tsx`, `embedding.ts` |
+| Platform-admin aggregate-only chat and dedicated source/identity | `src\server\src\platform-agent.ts`, `platform-analytics.ts`, `platform-agent-credential.ts`; `scripts\Initialize-PlatformAgent.ps1`, `samples\platform-metadata-agent` |
+| Phased new-environment setup, durable recovery and Azure-side verification | `scripts\Setup.ps1`, `ChatSetup.ps1`, `Invoke-ChatSetupJob.py` |
+| Report viewer/authoring, token-free SDK warmup and lifecycle guards | `src\web\src\reports.tsx`, `embedding.ts`, `powerbi-runtime.ts` |
 | Platform routing, fleet/details and capacity controls | `src\web\src\platform.tsx`, `platform-route.ts`, `tenant-details.tsx`, `capacity-manager.tsx` |
 | Own-tenant administration and application shell | `src\web\src\main.tsx` |
 | Native insight pages, DTOs and dependency-free charts | `src\web\src\insights.tsx`, `insight-types.ts`, `insight-charts.tsx`, `insight-chart-data.ts` |
@@ -271,15 +283,29 @@ is captured at publication, and never changes tenant authentication or RLS.
 No automatic Standard fallback or undocumented REST runtime setter is used.
 The reviewed package selects six views and 43 columns. Ambiguous writes are
 journaled externally and block later authoring/full deployment until reconciled.
-Platform aggregate agent chat is not implemented.
+Platform aggregate agent chat is implemented separately and remains opt-in.
 See [tenant metadata chat](docs/tenant-data-agent.md) for setup and limits.
 Direct grants must never be described as effective access.
 Native Tenant Insights uses the tenant's principal and these RLS-protected views,
 without tenant query predicates or shared-identity fallback. Backend own-tenant
-administrator authorization remains mandatory. Platform aggregates still query
-transactional SQL using the runtime identity.
-Platform users must not reuse a tenant-detail source for cross-tenant questions:
-an independently restricted aggregate-only source/identity remains separate work.
+administrator authorization remains mandatory. Native Platform Insights
+aggregates still query transactional SQL using the runtime identity.
+Platform users never reuse a tenant-detail source for cross-tenant questions.
+Migration 8 materializes current tenant fleet metadata and up to 366 inclusive UTC
+dates of daily request/failure/render/duration aggregates, bounded to 1,000 tenants.
+A separate protected platform workspace hosts its own published Preview agent,
+called through backend MCP with a dedicated service principal/Key Vault credential.
+Only three `platform_analytics` views (22 columns) are granted. Raw application/
+tenant-detail reads and modifications are denied to that identity; tenant readers
+are denied platform tables/views. Tenant RLS is not weakened or bypassed.
+The backend verifies real principal permissions and mirrored version/time/row
+counts before submission and withholds answers after role/configuration/snapshot
+changes. Platform conversation tables/history are separate and user/configuration
+bound. There are no user/report details, administrative actions or live capacity/
+billing data in this source. Dates are daily UTC buckets, not exact rolling
+timestamp windows; zero days and weighted duration matter. See the
+[platform agent rollout](docs/platform-data-agent.md) for identity provisioning,
+Azure-side credentials, security, explicit publication and failure handling.
 
 Guided provisioning conditionally adds group membership and agent-workspace
 Contributor for the existing principal. Existing/manual identity configuration
@@ -409,6 +435,16 @@ Existing reports enable interaction on `rendered`; new reports use `createReport
 and become ready on `loaded`. Named SDK permission enum values are used rather
 than treating them like the application ACL bitmask.
 
+One lazy SDK service performs token-free `preload` per authorized tenant-user
+session and `bootstrap` on the actual existing-report container while backend
+authorization runs. The same container/service then uses standard `embed`;
+neither warmup step authorizes content, generates a token or records a render.
+Unsupported URLs and new-report creation fall back to ordinary embedding.
+Session cleanup removes warmup frames; renewal does not bootstrap again.
+`VITE_POWERBI_WARMUP=false` disables both optimizations at frontend build time.
+Authorized-browser behavior/performance remains unverified; see
+[embedding warmup validation](docs/development.md#power-bi-embedding-warmup).
+
 Compact chrome and an anchored, keyboard-accessible Reports popover leave canvas
 space available. Full-screen-style Focus is explicit/default-off and resizes the
 same iframe. Focus, Save As and token updates preserve unsaved edits.
@@ -440,11 +476,16 @@ The tables are:
 | `Sessions` | Encrypted server-side session and token-cache data with expiry |
 | `ProvisioningOperations` | Idempotent setup/sample requests, progress, checkpoints, lease and outcome |
 | `AnalyticsPrincipalTenants` | Unique tenant/client/object-ID bindings for optional SQL analytics endpoint RLS |
+| `AgentReportAccess`, `AgentConversations`, `AgentMessages` | Effective tenant access snapshots and isolated tenant chat state |
+| `PlatformAgentSnapshot`, `PlatformAgentTenants`, `PlatformAgentDailyUsage` | Versioned aggregate-only platform source materialization |
+| `PlatformAgentConversations`, `PlatformAgentMessages` | Separately persisted user/identity/configuration-bound platform chat state |
 
 Migrations run under a SQL application lock. Version 2 preserves existing users
 while allowing platform-only admins; version 3 adds setup operations and primary
 admin metadata; version 4 adds report-render history; version 5 adds initial
 request attempts for usage history; version 6 adds protected analytics principal bindings.
+Version 7 adds tenant metadata chat/effective-access snapshots; version 8 adds
+the separate platform aggregate snapshot and conversation tables.
 Tenant-aware constraints, exclusive workspace/root/content
 indexes, and transactions protect associations. No invitation, external-identity,
 custom-role, outbox, or separate dependency-graph tables are implemented.
@@ -827,7 +868,11 @@ transactions, provisioning requests, saves or an interactive editor.
 
 ## Deployment and secret handling
 
-The maintained entry point is `scripts\Deploy.ps1`. Local development uses
+New environments with both metadata chats use the validated
+[`scripts\Setup.ps1` phased coordinator](docs/phased-setup.md).
+`scripts\Deploy.ps1` provisions the baseline application or performs explicitly
+approved infrastructure updates; it does not commission new agents.
+Local development uses
 `Initialize-Local.ps1` and `Start-Local.ps1`; direct Fabric setup is in
 `Initialize-FabricDatabase.ps1`. Commands and prerequisite grants are in the README.
 All use externally stored configuration; `Common.ps1` owns naming and guards.
@@ -880,6 +925,11 @@ never `App.AnalyticsEndpointId`.
 
 Analytics endpoint setup and shared-agent publication are separate optional
 phases with item-sharing, replication and real-principal verification gates.
+Phased setup coordinates these gates around a durable Read-only-sharing pause,
+preserves completed answer proof on resume, and avoids rewriting unchanged app
+settings. It saves `Complete` only after verifying both agent pins in the actual
+serving process and readiness. A zero-tenant environment cannot claim
+tenant-principal execution; browser embedding/chat acceptance remains separate.
 Agent instructions/examples/source selection are not deployed by application
 ZIP publication. The [component matrix](docs/operations.md#deployment-component-coverage)
 and [agent runbook](docs/tenant-data-agent.md#scripted-agent-staging-and-publication)

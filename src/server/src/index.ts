@@ -6,8 +6,18 @@ import { createApp } from "./app.js";
 import { z } from "zod";
 import { initializeDeploymentSecrets } from "./deployment-secrets.js";
 import { setupAnalyticsSecurity, syncAnalyticsMappings } from "./analytics-security.js";
+import { PlatformAnalytics, readPlatformSnapshot, refreshPlatformSnapshot, setupPlatformAnalyticsSecurity } from "./platform-analytics.js";
+import { Repository } from "./repository.js";
+import { initializePlatformAgentCredential } from "./platform-agent-credential.js";
 
 async function main() {
+  const platformSecretIndex = process.argv.indexOf("--initialize-platform-agent-secret");
+  if (platformSecretIndex >= 0) {
+    if (!isProduction) throw new Error("Platform credential initialization runs only inside production Azure with managed identities.");
+    await initializePlatformAgentCredential(config, z.uuid().parse(process.argv[platformSecretIndex + 1]));
+    console.log("Dedicated platform credential verified in Key Vault. No secret values were returned.");
+    return;
+  }
   const initializeIndex = process.argv.indexOf("--initialize-secrets");
   if (initializeIndex >= 0) {
     if (!isProduction) throw new Error("Deployment secret initialization runs only in production with managed identities.");
@@ -17,7 +27,8 @@ async function main() {
   }
   if (process.argv.includes("--migrate") || process.argv.includes("--grant-database-principal") ||
     process.argv.includes("--check-database") || process.argv.includes("--setup-analytics") ||
-    process.argv.includes("--analytics-inventory")) {
+    process.argv.includes("--analytics-inventory") || process.argv.includes("--setup-platform-analytics") ||
+    process.argv.includes("--refresh-platform-analytics") || process.argv.includes("--verify-platform-analytics")) {
     if (!config.SqlServer || !config.SqlDatabase) throw new Error("Configure the SQL endpoint before database operations.");
     const db = new Database(new AzureServices(config));
     try {
@@ -36,6 +47,18 @@ async function main() {
         const count = await syncAnalyticsMappings(db);
         await setupAnalyticsSecurity(config, new AzureServices(config).runtime);
         console.log(`Analytics endpoint policy and read-only views configured for ${count} tenant identities. Verify item Read sharing and real principal access before enabling queries.`);
+      }
+      if (process.argv.includes("--setup-platform-analytics")) {
+        await setupPlatformAnalyticsSecurity(config, new AzureServices(config).runtime);
+        console.log("Aggregate-only platform views and explicit SQL denials configured. Real principal verification is still required.");
+      }
+      if (process.argv.includes("--refresh-platform-analytics")) {
+        console.log(JSON.stringify(await refreshPlatformSnapshot(new Repository(db))));
+      }
+      if (process.argv.includes("--verify-platform-analytics")) {
+        const repo = new Repository(db);
+        await new PlatformAnalytics(repo, new AzureServices(config)).verify(await readPlatformSnapshot(repo));
+        console.log("Dedicated platform principal, read-only aggregate snapshot and raw/tenant-detail SQL denials verified.");
       }
       const grantIndex = process.argv.indexOf("--grant-database-principal");
       if (grantIndex >= 0) {

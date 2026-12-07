@@ -1,4 +1,67 @@
-import type { models } from "powerbi-client";
+import type { models, service } from "powerbi-client";
+
+export const powerBIHostname = "https://app.powerbi.com";
+
+export function reportEmbedSettings(): models.ISettings {
+  return { bars: { actionBar: { visible: false } }, useCustomSaveAsDialog: true };
+}
+
+export function supportsReportBootstrap(embedUrl?: string | null) {
+  if (!embedUrl) return false;
+  try {
+    const url = new URL(embedUrl);
+    return url.origin === powerBIHostname && url.pathname.toLowerCase() === "/reportembed";
+  } catch { return false; }
+}
+
+export function bootstrapExistingReport(
+  client: Pick<service.Service, "bootstrap" | "reset">, container: HTMLElement, embedUrl?: string | null,
+) {
+  if (!supportsReportBootstrap(embedUrl)) return false;
+  try {
+    client.bootstrap(container, { type: "report", hostname: powerBIHostname, settings: reportEmbedSettings() });
+    return true;
+  } catch {
+    client.reset(container);
+    return false;
+  }
+}
+
+export function createReportPreloader(preload: () => Pick<HTMLIFrameElement, "addEventListener" | "removeEventListener" | "remove">) {
+  let attempted = false;
+  let scheduled: ReturnType<typeof setTimeout> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let frame: ReturnType<typeof preload> | undefined;
+  let finished: (() => void) | undefined;
+  function cleanup() {
+    clearTimeout(expiry); expiry = undefined;
+    if (finished) {
+      frame?.removeEventListener("preloaded", finished);
+      frame?.removeEventListener("error", finished);
+    }
+    frame?.remove(); frame = undefined;
+    finished = undefined;
+  }
+  function cancel() { clearTimeout(scheduled); scheduled = undefined; cleanup(); }
+  return {
+    schedule() {
+      if (attempted || scheduled !== undefined) return;
+      scheduled = setTimeout(() => {
+        scheduled = undefined; attempted = true;
+        try {
+          const current = preload();
+          frame = current;
+          finished = () => { if (frame === current) cleanup(); };
+          frame.addEventListener("preloaded", finished);
+          frame.addEventListener("error", finished);
+          expiry = setTimeout(finished, 15_000);
+        } catch { cleanup(); }
+      }, 200);
+    },
+    beginEmbedding() { attempted = true; cancel(); },
+    reset() { cancel(); attempted = false; },
+  };
+}
 
 export function reportEmbedPermissions(
   { creating, editable, copyable }: { creating: boolean; editable: boolean; copyable: boolean },

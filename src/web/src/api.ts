@@ -17,7 +17,7 @@ export interface ContentItem {
   UnsafeDependency: boolean; RequiresIdentity: boolean;
 }
 export interface ReportItem extends ContentItem {
-  label: string; nodeId: string; permissions: number; canAuthorModel: boolean; canCreateCopy: boolean;
+  label: string; nodeId: string; permissions: number; canAuthorModel: boolean; canCreateCopy: boolean; EmbedUrl?: string | null;
 }
 export interface NavNode {
   Id: string; ParentId: string | null; ContentItemId: string | null; Label: string;

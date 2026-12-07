@@ -23,6 +23,7 @@ import { ReportRequests } from "./report-requests.js";
 import { Insights } from "./insights.js";
 import { AnalyticsProvisioner, analyticsConfigured, TenantAnalytics } from "./analytics-security.js";
 import { agentQuestion, TenantAgent } from "./tenant-agent.js";
+import { PlatformAgent } from "./platform-agent.js";
 
 const uuid = z.uuid();
 const name = z.string().trim().min(1).max(200);
@@ -82,6 +83,7 @@ export async function createApp(config: AppConfig) {
   const reportRequests = new ReportRequests(repo);
   const insights = new Insights(db, new TenantAnalytics(repo, azure));
   const tenantAgent = new TenantAgent(repo, azure);
+  const platformAgent = new PlatformAgent(repo, azure);
   app.use(session({
     name: "pbi.sid", secret: sessionKey, resave: false, saveUninitialized: false,
     store: readyConfig ? new EncryptedSqlSessionStore(db, () => azure.secret(config.SessionSecretName)) : undefined,
@@ -143,6 +145,16 @@ export async function createApp(config: AppConfig) {
   }
   app.get("/api/admin/insights", wrap(async (req, res) => {
     res.json(await insights.platform(getUser(req), req.query));
+  }));
+  app.get("/api/admin/agent", wrap(async (req, res) => {
+    platform(req); res.json(await platformAgent.status(getUser(req)));
+  }));
+  app.post("/api/admin/agent/messages", wrap(async (req, res) => {
+    platform(req); res.json(await platformAgent.send(getUser(req), agentQuestion.parse(req.body)));
+  }));
+  app.delete("/api/admin/agent/conversations/:conversationId", wrap(async (req, res) => {
+    platform(req); z.object({}).strict().parse(req.body);
+    res.json(await platformAgent.clear(getUser(req), idParam(req, "conversationId")));
   }));
   app.get("/api/tenants/:id/insights", wrap(async (req, res) => {
     res.json(await insights.tenant(getUser(req), idParam(req), req.query));
@@ -371,7 +383,7 @@ export async function createApp(config: AppConfig) {
   app.get("/api/admin/workspaces", wrap(async (req, res) => {
     platform(req);
     const [workspaces, tenants] = await Promise.all([fabric.workspaces(await auth.operatorToken(req)), repo.tenants()]);
-    res.json(workspaces.filter(w => !sameId(w.id, config.ManagementWorkspaceId) && !sameId(w.id, config.AgentWorkspaceId))
+    res.json(workspaces.filter(w => ![config.ManagementWorkspaceId, config.AgentWorkspaceId, config.PlatformAgentWorkspaceId].some(id => sameId(w.id, id)))
       .map(w => ({ ...w, tenant: tenants.find(t => sameId(t.WorkspaceId, w.id))?.Name ?? null })));
   }));
   app.post("/api/admin/tenants/adopt", wrap(async (req, res) => {
@@ -379,6 +391,7 @@ export async function createApp(config: AppConfig) {
     const input = z.object({ workspaceId: uuid, name, pendingTenantId: uuid.optional() }).strict().parse(req.body);
     assertNotManagementResource(input.workspaceId, config.ManagementWorkspaceId);
     assertNotManagementResource(input.workspaceId, config.AgentWorkspaceId);
+    assertNotManagementResource(input.workspaceId, config.PlatformAgentWorkspaceId);
     const token = await auth.operatorToken(req);
     const workspace = await fabric.operator<Workspace>(token, `/groups/${input.workspaceId}`);
     const users = await fabric.operator<{ value: { identifier?: string; groupUserAccessRight: string }[] }>(token, `/groups/${input.workspaceId}/users`);

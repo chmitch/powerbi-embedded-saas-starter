@@ -36,8 +36,8 @@ export function tenantMembership(user: User) {
 }
 
 export function assertNotManagementResource(id: string | null | undefined, managementId: string | null | undefined,
-  agentWorkspaceId?: string | null) {
-  requireCondition(!sameId(id, managementId) && !sameId(id, agentWorkspaceId), 409, "ProtectedManagementResource",
+  ...agentWorkspaceIds: (string | null | undefined)[]) {
+  requireCondition(![managementId, ...agentWorkspaceIds].some(protectedId => sameId(id, protectedId)), 409, "ProtectedManagementResource",
     "Management infrastructure cannot be adopted, assigned to customers, or changed through tenant administration.");
 }
 

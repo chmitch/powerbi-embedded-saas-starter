@@ -13,7 +13,8 @@ deployment. Discover the current checkout, schema and Azure state each time.
 
 | Intent | Procedure |
 | --- | --- |
-| Create a new environment or explicitly change infrastructure/grants | README `scripts\Deploy.ps1` workflow |
+| Create a new environment with both metadata chats | [Validated phased setup](phased-setup.md), with a durable database-sharing pause |
+| Create only the baseline application or explicitly change infrastructure/grants | README `scripts\Deploy.ps1` workflow |
 | Change application code with existing infrastructure | Application-only ZIP update below |
 | Apply a required database migration | Explicit migration step below, before code publication |
 | Create/update or publish shared-agent source/instructions/examples | [Explicit agent workflow](tenant-data-agent.md#scripted-agent-staging-and-publication); not ZIP publication |
@@ -106,7 +107,11 @@ Compare `src\server\src\migrations.ts` with `app.SchemaVersions` in the actual
 management SQL database. Initial render tracking needs migration 4; request
 tracking/platform insights need migration 5, and analytics principal mapping
 requires migration 6; tenant metadata chat requires migration 7 and the updated
-analytics endpoint security. Check every migration in the current source, not just
+analytics endpoint security. Platform metadata chat requires migration 8,
+dedicated aggregate views/denials and independent identity/workspace setup.
+Current tenant-security setup/verification also denies the new platform tables
+and therefore requires those migration 8 tables to be mirrored.
+Check every migration in the current source, not just
 the minimum version associated with one feature.
 Ordinary server startup and application-only ZIP
 publication do **not** migrate SQL.
@@ -120,6 +125,8 @@ When chat is configured, verify the published Fabric agent separately:
 
 ```powershell
 .\scripts\Initialize-TenantAgent.ps1 -ConfigurationPath $configurationPath -VerifyOnly
+# Also run this when PlatformDataAgentId is configured:
+.\scripts\Initialize-PlatformAgent.ps1 -ConfigurationPath $configurationPath -VerifyOnly
 ```
 
 This read-only operator check requires access to the agent and source metadata.
@@ -184,9 +191,10 @@ Fail on missing build/sample assets. Check
 the archive layout, and record SHA256 hashes of application files for comparison
 after publication (`$expectedHashes` stays in memory); do not include
 configuration, credentials or cloud logs.
-The compiled backend includes `tenant-agent.js`, `agent-access.js` and
-`fabric-agent.js`; production dependencies include the MCP SDK. The agent itself
-is a separately published Fabric item, not an executable inside the ZIP.
+The compiled backend includes tenant and platform chat, snapshot/security and
+credential modules, plus the shared `fabric-agent.js` MCP client; production
+dependencies include the MCP SDK. The agents themselves are separately published
+Fabric items, not executables inside the ZIP.
 
 Archive creation may take several minutes. If an assistant shell call backgrounds
 while waiting, read that original execution rather than launching a competing
@@ -361,33 +369,47 @@ in the isolated workspace, selecting approved `analytics` views only. Follow
 [tenant metadata chat](tenant-data-agent.md) for migration 7, effective-access
 snapshot isolation, the published agent instructions and `TenantDataAgentId`.
 This analytics-only procedure does not enable chat by itself. Platform
-aggregate-only agent setup remains separate unfinished work.
+aggregate-only agent setup is a separate
+[explicit rollout](platform-data-agent.md), not part of this tenant procedure.
 
 ## Deployment component coverage
+
+New environments can use the [phased setup coordinator](phased-setup.md) to
+prepare both chat resource sets, pause for precise Read-only sharing, and resume
+with actual ACL/principal verification. The individual scripts/runbooks below
+remain available; routine releases must still use the application-only procedure.
 
 | Component | Provision/update path | Required operator gate |
 | --- | --- | --- |
 | Management capacity/workspace, transactional SQL Database, Entra sign-in app, Key Vault/NSP, two managed identities and Linux B1 app | Full `Deploy.ps1`; deterministic external pins | Explicit infrastructure/grant/cost approval; no automatic capacity resume |
-| Transactional SQL schema and runtime DML | Full deployment; explicit migration command for app-only updates | Current migrations, including version 7 for chat; no startup migration |
+| Transactional SQL schema and runtime DML | Full deployment; explicit migration command for app-only updates | Current migrations, including version 7 for tenant chat and 8 for platform chat; no startup migration |
 | Compiled frontend/backend, MCP SDK, fixed sample and six-report demo assets/license | Both full deployment and app-only Linux ZIP | Tests/build, production dependency imports, deployed hashes/health |
 | Analytics workspace/group, tenant memberships and endpoint RLS/views | `Initialize-Analytics.ps1` or full `Deploy.ps1 -EnableAnalytics` | SQL replication, independent security setup and real-principal isolation checks |
 | Management database item Read-only sharing to analytics group | Fabric portal | All extra permission boxes unchecked; propagation/inherited-access review |
 | One shared agent on Preview runtime, logical SQLDatabase source, six views/43 columns, instructions/examples | `Initialize-TenantAgent.ps1` | Prior isolation checks, Preview selected in Fabric, reviewed staging, explicit `-Publish`, live answer comparisons |
 | Runtime chat pin | External `App.TenantDataAgentId`; approved cloud `App__TenantDataAgentId` setting | Published-agent verification before enabling; full deployment preserves/verifies existing pin |
+| Dedicated platform application/principal, single-member group and protected workspace | `Setup.ps1 -Phase Prepare` or approved platform rollout | Independent pinned identities; no tenant-reader membership or management-workspace roles |
+| Platform credential, aggregate snapshot/views and explicit SQL denials | Phased Resume or explicit Azure-side initialization and SQL setup | Credential remains in Azure; actual dedicated-principal isolation and mirroring checks |
+| Platform Preview agent, three views/22 columns, instructions/examples and runtime pin | Phased Resume with explicit `-PublishAgents`, or `Initialize-PlatformAgent.ps1` | Published definition/source verification and live SQL answer comparison before enabling |
 | Fabric SPN/embedding and AI/cross-geo tenant settings, consent and licensing | Fabric/Entra administrators | Not bypassed or assumed by scripts |
 | Customer workspaces, dedicated tenant principals, report/model publication and optional demo installation | Application's explicit tenant-provisioning/administration flows | Not seeded/adopted by environment deployment |
 
-Full deployment leaves chat disabled when no agent is pinned and never authors
-or publishes shared-agent changes as a side effect. A complete new environment
-therefore has operator-controlled analytics/agent phases after baseline app
-deployment and tenant onboarding. Keep agent rollout and app rollout distinct:
+Baseline `Deploy.ps1` leaves chat disabled when no agent is pinned and never
+authors or publishes shared-agent changes as a side effect. `Setup.ps1`
+coordinates those separate, approved phases and can finish chat commissioning
+before any customer tenant exists. Require its durable `Complete` checkpoint
+and actual serving-process verification, not just published agents or health.
+See the [completion boundary](phased-setup.md#completion-and-validation-boundary).
+Keep agent rollout and app rollout distinct:
 an application ZIP cannot repair or publish a Fabric source, and publishing a
 source cannot ship a backend/date-context or drawer change.
 Preview selection is captured when the agent is published. The script requires
 Preview before staged changes and before publication, and full deployment
 verifies the published runtime without changing it. The public REST settings
-API does not document a runtime setter; select Preview explicitly in Fabric
-(new agents default to Standard), then rerun staging/publication. See
+API does not document a runtime setter. Standalone agent scripts require Preview
+selected explicitly in Fabric (new agents default to Standard); the approved
+phased coordinator uses the documented saved-definition workflow while
+preserving other definition parts. See
 [runtime preservation](tenant-data-agent.md#runtime-selection-and-preservation).
 
 ## Recovery and operating constraints

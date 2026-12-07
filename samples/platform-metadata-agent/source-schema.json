@@ -1,0 +1,5 @@
+{
+  "Snapshot": ["SnapshotId", "ComputedAt", "FromDate", "ThroughDate", "TenantRows", "DailyRows"],
+  "Tenants": ["TenantId", "TenantName", "Status", "HasWorkspace", "LastCheckedAt", "Users", "Reports", "SnapshotId"],
+  "DailyUsage": ["TenantId", "DayUtc", "Requests", "FailedRequests", "UnconfirmedRequests", "CompletedRenders", "TotalDurationMs", "SnapshotId"]
+}

@@ -8,7 +8,8 @@ fills the viewport on small screens and keeps the message composer visible.
 It covers application users, reports, effective permissions, request history and
 render performance, **not business data inside reports**. Platform-only users and
 ordinary tenant users cannot access it. Dual-role administrators can use only
-their own tenant's chat. Platform aggregate chat remains separate, unimplemented work.
+their own tenant's chat. [Platform aggregate chat](platform-data-agent.md) uses
+its own protected workspace, agent, identity and aggregate-only views.
 
 ## Architecture
 
@@ -51,6 +52,8 @@ configuration changes and application deployment separately.
 2. With database-change approval, run the maintained migration procedure against
    the pinned management database. **Migration 7** adds `AgentReportAccess`,
    `AgentConversations` and `AgentMessages`; ordinary startup does not migrate.
+   Apply all current migrations, including migration 8, before the current
+   endpoint-security setup, which also denies tenant reads of platform tables.
 3. Wait for those tables to appear on the **SQL analytics endpoint**. With
    security-change approval, run the maintained `--setup-analytics` procedure.
    It validates the existing predicate/policy, adds the eighth filter predicate
@@ -175,6 +178,12 @@ correct UTC dates and real ranked/count results against tenant-principal SQL.
 
 ### Runtime selection and preservation
 
+The [new-environment phased coordinator](phased-setup.md) separately obtains
+agent-publication approval, pauses for database Read-only sharing, verifies
+actual access, and uses the documented saved-definition workflow to select
+Preview before invoking this agent script. Ordinary app deployment still never
+changes runtime or implicitly publishes an agent.
+
 [Microsoft's runtime documentation](https://learn.microsoft.com/en-us/fabric/data-science/data-agent-runtime)
 explains that Preview updates query-generation tools, orchestration, planning and
 routing. Runtime selection does not let the application select an underlying
@@ -190,6 +199,18 @@ write. Runtime selection remains an explicit portal step (or the documented
 Fabric data agent Python SDK workflow); no Python dependency is added here.
 Instruction-only PATCH requests leave runtime selection untouched, and the
 pre-publication check detects any reset.
+
+If the portal selection does not persist, inspect the saved draft through
+[Get Data Agent Definition](https://learn.microsoft.com/en-us/rest/api/fabric/dataagent/items/get-data-agent-definition).
+`Files/Config/draft/stage_config.json` must contain
+`"experimental": {"enableExperimentalFeatures": true}`. An approved operator
+can use the documented
+[Update Data Agent Definition](https://learn.microsoft.com/en-us/rest/api/fabric/dataagent/items/update-data-agent-definition)
+workflow to update that draft property, preserving every other definition part
+and configuration property. This is a separate, journaled operator change, not
+an automatic deployment action or an undocumented update-settings PATCH.
+Re-read staging settings to verify Preview before staging sources or publishing;
+never treat a successful write alone as runtime verification.
 
 After changing the runtime manually, publish deliberately and use `-VerifyOnly`
 to check the **published** value. Full `Deploy.ps1` uses that same read-only

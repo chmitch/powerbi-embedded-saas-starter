@@ -89,7 +89,7 @@ export class TenantProvisioner {
   private async sampleTenant(actor: User) {
     requireCondition(actor.IsTenantAdmin, 403, "TenantAdminRequired", "An explicit tenant administrator role is required.");
     const tenant = await this.repo.tenant(tenantMembership(actor));
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     return tenant;
   }
   private sampleView(operation: Operation, actor: User) {
@@ -174,7 +174,7 @@ export class TenantProvisioner {
     requireCondition(actor.IsPlatformAdmin, 403, "PlatformAdminRequired", "Platform administrator permission is required.");
     z.uuid().parse(requestId); z.uuid().parse(confirmWorkspaceId);
     const tenant = await this.repo.tenant(tenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(sameId(tenant.WorkspaceId, confirmWorkspaceId), 409, "DemoTenantChanged", "The tenant workspace changed. Reopen Tenant Details and confirm again.");
     const [prior] = await this.repo.db.query<Operation>("SELECT * FROM app.ProvisioningOperations WHERE Id=@id", { id: requestId });
     if (prior) {
@@ -223,14 +223,14 @@ export class TenantProvisioner {
     const [actor] = await this.repo.db.query<User>("SELECT * FROM app.Users WHERE Id=@id", { id: operation.ActorId });
     requireCondition(actor?.IsPlatformAdmin, 403, "PlatformAdminRequired", "The operator who started the demo installation must still be a platform administrator.");
     const tenant = await this.repo.tenant(operation.TenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.Status === "Ready" && sameId(tenant.WorkspaceId, state.workspaceId), 409, "DemoTenantChanged",
       "The tenant workspace changed or is not ready. Repair its configuration before retrying.");
     return tenant;
   }
   async settings(tenantId: string, token: string) {
     const tenant = await this.repo.tenant(tenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     const administrators = (await this.repo.users(tenantId)).filter(user => user.IsTenantAdmin);
     const primary = administrators.find(user => sameId(user.ObjectId, tenant.PrimaryAdminObjectId));
     const primaryId = primary?.ObjectId ?? (administrators.length === 1 ? administrators[0]!.ObjectId : undefined);
@@ -262,7 +262,7 @@ export class TenantProvisioner {
     }
     const id = tenantId ?? randomUUID();
     const tenant = tenantId ? await this.repo.tenant(id) : undefined;
-    assertNotManagementResource(tenant?.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant?.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(!(input.includeSample && input.includeDemoPackage), 400, "SampleSelectionConflict",
       "Choose either the single sample or the full demo package, not both.");
     requireCondition(!(input.includeSample || input.includeDemoPackage) || !tenant, 400, "NewTenantSampleOnly", "Samples can only be included when creating a new tenant.");
@@ -420,7 +420,7 @@ export class TenantProvisioner {
         step.status = "running"; step.message = "In progress; waiting for the service to confirm completion.";
         await this.save(operation, state);
         const tenant = await this.repo.tenant(operation.TenantId);
-        assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+        assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
         if (step.key === "identity") {
           requireCondition(!state.identityRequested || tenant.EmbeddingAppObjectId, 409, "RecoveryRequired",
             "An earlier service-principal creation could not be confirmed. Inspect Entra before retrying; no duplicate will be created.");

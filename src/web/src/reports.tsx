@@ -1,7 +1,8 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import * as powerbi from "powerbi-client";
 import { api, permissions, type Catalog, type EmbedConfiguration, type ReportItem } from "./api";
-import { bindReportLifecycle, embedErrorMessage, reportEmbedPermissions } from "./embedding";
+import { bindReportLifecycle, embedErrorMessage, reportEmbedPermissions, reportEmbedSettings, supportsReportBootstrap } from "./embedding";
+import { powerBIService, preparePowerBIReport } from "./powerbi-runtime";
 import { Icon } from "./icons";
 import { reportRenderMeasurement } from "./report-render";
 
@@ -223,7 +224,7 @@ function EmbeddedReport({ ref, selection, report, title, onView, onEdit, onClose
   }));
   useEffect(() => {
     const container = host.current!;
-    const service = new powerbi.service.Service(powerbi.factories.hpmFactory, powerbi.factories.wpmpFactory, powerbi.factories.routerFactory);
+    const service = powerBIService();
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let embedded: powerbi.Report | undefined;
@@ -235,6 +236,7 @@ function EmbeddedReport({ ref, selection, report, title, onView, onEdit, onClose
     let capacityChecked = false;
     let capacityResumed = false;
     let instance = 0;
+    let bootstrapped = false;
     const measurement = reportRenderMeasurement();
     const requestId = crypto.randomUUID();
     const request = (mode = tokenMode, recoverCapacity = false, trackRender = false) => "modelId" in selection
@@ -271,6 +273,7 @@ function EmbeddedReport({ ref, selection, report, title, onView, onEdit, onClose
         capacityChecked = true; instance++; stopLifecycle(); clearTimeout(timer);
         const generation = instance;
         active.current = undefined; embedded = undefined; service.reset(container);
+        bootstrapped = preparePowerBIReport(container, creating ? undefined : latest.current.report?.EmbedUrl);
         changePhase("authorizing"); setNotice("Checking whether this report's capacity needs to start...");
         void request(tokenMode, true, !creating).then(config => {
           if (disposed || generation !== instance) return;
@@ -285,6 +288,9 @@ function EmbeddedReport({ ref, selection, report, title, onView, onEdit, onClose
       fail(error);
     }
     function mount(config: EmbedConfiguration) {
+      if (bootstrapped && !supportsReportBootstrap(config.embedUrl)) {
+        service.reset(container); bootstrapped = false;
+      }
       const item = latest.current.report;
       const editable = config.create || Boolean(item && (item.permissions & permissions.EditReport) && item.canAuthorModel);
       const copyable = config.create || Boolean(item && (item.permissions & copyMask) === copyMask && item.canAuthorModel && item.canCreateCopy);
@@ -293,7 +299,7 @@ function EmbeddedReport({ ref, selection, report, title, onView, onEdit, onClose
         accessToken: config.accessToken,
         permissions: sdkPermissions,
         viewMode: config.mode === "view" ? powerbi.models.ViewMode.View : powerbi.models.ViewMode.Edit,
-        settings: { bars: { actionBar: { visible: false } }, useCustomSaveAsDialog: true } };
+        settings: reportEmbedSettings() };
       changePhase("loading");
       const current = (config.create ? service.createReport(container, { ...base, datasetId: config.datasetId }) :
         service.embed(container, { ...base, id: config.id })) as powerbi.Report;
@@ -342,6 +348,7 @@ function EmbeddedReport({ ref, selection, report, title, onView, onEdit, onClose
     pending.current = undefined; active.current = undefined;
     void (async () => {
       try {
+        bootstrapped = preparePowerBIReport(container, creating ? undefined : latest.current.report?.EmbedUrl);
         configuration = await request(tokenMode, false, !creating);
         if (!disposed) mount(configuration);
       } catch (e) { fail(e); }

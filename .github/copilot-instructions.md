@@ -13,6 +13,7 @@
 | Architecture, identity, isolation, embedding, SQL | Relevant sections of `ARCHITECTURE.md` |
 | Tenant/user/content administration | `docs\administration.md` and the corresponding architecture section |
 | Local initialization or new Azure environment | Setup/deployment sections of `README.md` |
+| New Azure environment with both metadata chats | `docs\phased-setup.md` completion gates and recovery |
 | Existing Azure update, migration, recovery | `docs\operations.md` |
 | Scope or future features | Limitations and future work in `ARCHITECTURE.md` |
 
@@ -49,10 +50,11 @@
   server-resolved tenant target workspace. Reauthorize renewal/mode/save changes.
 - Required effective-identity RLS is currently unsupported and must fail closed.
   Never omit identity/roles or retry with an unfiltered token.
-- Management workspace/capacity and the agent workspace are not customer resources:
+- Management workspace/capacity and both agent workspaces are not customer resources:
   reject adoption, customer mutation and embedding. Never grant tenant principals
-  management-workspace membership. Optional analytics permits database item Read
-  only plus curated SQL endpoint grants/RLS, and Contributor in the separate agent workspace.
+  management/platform-agent-workspace membership. Optional tenant analytics permits
+  database item Read only plus curated SQL endpoint grants/RLS, and Contributor
+  only in the tenant-agent workspace.
 - UI hiding is not authorization. Mutations require backend checks and CSRF.
   ACL bits and explicit admin flags are the implemented model, not custom roles.
 
@@ -102,8 +104,12 @@
   SQL. Mirrored tenant data can lag. Opt-in tenant-admin chat uses backend MCP,
   the tenant principal, server-owned history and replicated effective-access
   snapshots. Never accept browser identity/endpoint/history overrides or replay
-  uncertain questions. Agent publication is explicit; platform agent chat remains
-  separate work. Attach the logical SQL Database item through the source-management
+  uncertain questions. Platform chat uses a separate protected workspace, agent,
+  dedicated Key Vault-backed service principal and aggregate-only physical snapshot
+  views; never bypass tenant RLS or reuse tenant/broad managed identities. Migration
+  8 and explicit SQL denials protect raw tables and tenant/platform boundaries.
+  No user/report details or administrative actions are in platform chat scope.
+  Agent publication is explicit. Attach the logical SQL Database item through the source-management
   API; never classify its SQL analytics endpoint as a Warehouse. Require selected
   view/column elements to be Available and compare real agent answers to tenant SQL.
   `Initialize-TenantAgent.ps1` stages explicitly, publishes only with `-Publish`,
@@ -113,7 +119,17 @@
   Require the shared agent's Preview runtime in staging before changes/publication
   and in published verification. Preserve the explicit Fabric portal/SDK selection;
   no automatic Standard fallback or undocumented REST runtime write.
-  See `docs\tenant-data-agent.md`.
+  Platform publication uses `Initialize-PlatformAgent.ps1` with an independent
+  external pending-operation journal and the same Preview/publication gates.
+  Fresh-environment `Setup.ps1` coordinates separate explicit phases with durable
+  external checkpoints, precise Read-only sharing instructions and strict ACL/
+  principal checks. Publication requires saved `-PublishAgents` approval. Its
+  documented definition-based Preview step preserves all other parts; the agent
+  scripts themselves still require verified Preview and never use undocumented
+  runtime writes. Preserve setup resource/job journals and its configuration lock;
+  never replay uncertain creates, credential jobs or questions. See
+  `docs\phased-setup.md`; do not run this coordinator for routine existing-app updates.
+  See `docs\tenant-data-agent.md` and `docs\platform-data-agent.md`.
 - Use charts for insight metrics except user request history; rolling UTC week default, 7/30/90/365
   presets, custom up to 366 inclusive days. Zero-fill counts, not missing averages.
 

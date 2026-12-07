@@ -1,0 +1,18 @@
+[
+  {
+    "question": "Which tenants have the most completed renders in the last 30 UTC dates?",
+    "query": "SELECT TOP(20) t.TenantName, COALESCE(SUM(d.CompletedRenders),0) AS CompletedRenders FROM platform_analytics.Snapshot s JOIN platform_analytics.Tenants t ON t.SnapshotId=s.SnapshotId LEFT JOIN platform_analytics.DailyUsage d ON d.TenantId=t.TenantId AND d.SnapshotId=s.SnapshotId AND d.DayUtc BETWEEN DATEADD(day,-29,s.ThroughDate) AND s.ThroughDate GROUP BY t.TenantId,t.TenantName ORDER BY CompletedRenders DESC,t.TenantId;"
+  },
+  {
+    "question": "How does average render duration compare across tenants over the last 30 UTC dates?",
+    "query": "SELECT TOP(20) t.TenantName, SUM(d.TotalDurationMs)*1.0/NULLIF(SUM(CONVERT(bigint,d.CompletedRenders)),0)/1000.0 AS AverageSeconds, COALESCE(SUM(d.CompletedRenders),0) AS CompletedRenders FROM platform_analytics.Snapshot s JOIN platform_analytics.Tenants t ON t.SnapshotId=s.SnapshotId LEFT JOIN platform_analytics.DailyUsage d ON d.TenantId=t.TenantId AND d.SnapshotId=s.SnapshotId AND d.DayUtc BETWEEN DATEADD(day,-29,s.ThroughDate) AND s.ThroughDate GROUP BY t.TenantId,t.TenantName ORDER BY AverageSeconds DESC,t.TenantId;"
+  },
+  {
+    "question": "Which tenant has the highest average render time?",
+    "query": "SELECT TOP(1) t.TenantName, SUM(d.TotalDurationMs)*1.0/NULLIF(SUM(CONVERT(bigint,d.CompletedRenders)),0)/1000.0 AS AverageSeconds, SUM(CONVERT(bigint,d.CompletedRenders)) AS CompletedRenders FROM platform_analytics.Snapshot s JOIN platform_analytics.Tenants t ON t.SnapshotId=s.SnapshotId JOIN platform_analytics.DailyUsage d ON d.TenantId=t.TenantId AND d.SnapshotId=s.SnapshotId WHERE s.FromDate<=DATEADD(day,-29,s.ThroughDate) AND d.DayUtc BETWEEN DATEADD(day,-29,s.ThroughDate) AND s.ThroughDate AND s.TenantRows=(SELECT COUNT_BIG(*) FROM platform_analytics.Tenants vt WHERE vt.SnapshotId=s.SnapshotId) AND s.DailyRows=(SELECT COUNT_BIG(*) FROM platform_analytics.DailyUsage vd WHERE vd.SnapshotId=s.SnapshotId) GROUP BY t.TenantId,t.TenantName HAVING SUM(CONVERT(bigint,d.CompletedRenders))>0 ORDER BY AverageSeconds DESC,t.TenantId;"
+  },
+  {
+    "question": "Which tenants have confirmed failed requests in the last 7 UTC dates?",
+    "query": "SELECT TOP(20) t.TenantName,SUM(d.FailedRequests) AS ConfirmedFailures,SUM(d.UnconfirmedRequests) AS UnconfirmedRequests FROM platform_analytics.Snapshot s JOIN platform_analytics.Tenants t ON t.SnapshotId=s.SnapshotId JOIN platform_analytics.DailyUsage d ON d.TenantId=t.TenantId AND d.SnapshotId=s.SnapshotId WHERE d.DayUtc BETWEEN DATEADD(day,-6,s.ThroughDate) AND s.ThroughDate GROUP BY t.TenantId,t.TenantName HAVING SUM(d.FailedRequests)>0 ORDER BY ConfirmedFailures DESC,t.TenantId;"
+  }
+]

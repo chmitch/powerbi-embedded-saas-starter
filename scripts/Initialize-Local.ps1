@@ -32,6 +32,12 @@ if (-not $PSCmdlet.ShouldProcess("$ResourceGroup in $Location; $secretStoreDescr
 if ($configuration.Deployment['PendingTenantAgentOperation']) {
     throw 'Reconcile PendingTenantAgentOperation before initialization; unresolved agent operation state must not be discarded.'
 }
+if ($configuration.Deployment['PendingPlatformAgentOperation']) {
+    throw 'Reconcile PendingPlatformAgentOperation before initialization; unresolved agent operation state must not be discarded.'
+}
+if ($configuration.Deployment['PendingChatSetupOperation']) {
+    throw 'Reconcile PendingChatSetupOperation before initialization; unresolved setup operation state must not be discarded.'
+}
 if ($UseKeyVaultPerimeter -and $UseLocalSecrets) { throw 'Choose local development secrets or a Key Vault perimeter, not both.' }
 if ($DeferSecrets -and (-not $UseKeyVaultPerimeter -or $UseLocalSecrets -or $RotateWebSecret -or $DeploymentAddressPrefixes)) {
     throw 'Deferred Azure secret initialization requires a Key Vault perimeter, no deployment-source rule, and no local secrets or local credential rotation.'
@@ -156,10 +162,16 @@ $configuration.App=@{
     RuntimeManagedIdentityClientId=''; ProvisioningManagedIdentityClientId='';
     ServicePrincipalGroupId=$(if ($ServicePrincipalGroupId) { $ServicePrincipalGroupId } elseif ($configuration.App['ServicePrincipalGroupId']) { $configuration.App['ServicePrincipalGroupId'] } else { '' })
 }
-foreach ($key in @('AgentWorkspaceId','TenantDataAgentId','AnalyticsReaderGroupId','AnalyticsReaderGroupName','AnalyticsEndpointId','AnalyticsSqlServer','AnalyticsSqlDatabase')) {
+foreach ($key in @('AgentWorkspaceId','TenantDataAgentId','AnalyticsReaderGroupId','AnalyticsReaderGroupName','AnalyticsEndpointId','AnalyticsSqlServer','AnalyticsSqlDatabase',
+    'PlatformAgentWorkspaceId','PlatformDataAgentId','PlatformAgentClientId','PlatformAgentObjectId','PlatformAgentSecretName',
+    'PlatformAnalyticsReaderGroupId','PlatformAnalyticsReaderGroupName')) {
     if ($previousApp.ContainsKey($key)) { $configuration.App[$key]=$previousApp[$key] }
 }
+$previousDeployment=$configuration.Deployment
 $configuration.Deployment=@{} + $fabric.Deployment
+foreach ($key in @('ChatSetup','PendingChatSetupOperation','PlatformAgentApplicationObjectId')) {
+    if ($previousDeployment.ContainsKey($key)) { $configuration.Deployment[$key]=$previousDeployment[$key] }
+}
 if ($vault) { $configuration.Deployment.VaultId=$vault.id }
 $configuration.Deployment.WebApplicationObjectId=$application.id
 $configuration.Deployment.WebServicePrincipalObjectId=$principal.id

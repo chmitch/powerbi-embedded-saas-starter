@@ -1,6 +1,8 @@
 #requires -Version 7.0
+param([ValidateSet('Tenant','Platform')][string]$Scope='Tenant')
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Common.ps1"
+. "$PSScriptRoot\TenantAgent.ps1"
 $names=Get-DeploymentNames -NamePrefix pbitest
 $directory=Join-Path ([IO.Path]::GetTempPath()) "pbi-agent-test-$([Guid]::NewGuid().ToString('N'))"
 $file=Join-Path $directory 'configuration.json'
@@ -17,12 +19,27 @@ $configuration=@{
 }
 $configuration.Deployment.DatabaseProvider='FabricSql'
 $configuration.Deployment.ManagementDatabaseId='88888888-8888-4888-8888-888888888888'
-$schema=Get-Content -LiteralPath (Join-Path $script:RepositoryRoot 'samples\tenant-metadata-agent\source-schema.json') -Raw | ConvertFrom-Json -AsHashtable
+$platform=$Scope -eq 'Platform'
+$agentKey=if ($platform) { 'PlatformDataAgentId' } else { 'TenantDataAgentId' }
+$journalKey=if ($platform) { 'PendingPlatformAgentOperation' } else { 'PendingTenantAgentOperation' }
+$schemaName=if ($platform) { 'platform_analytics' } else { 'analytics' }
+$packageName=if ($platform) { 'platform-metadata-agent' } else { 'tenant-metadata-agent' }
+if ($platform) {
+    $configuration.App.PlatformAgentWorkspaceId='12121212-1212-4212-8212-121212121212'
+    $configuration.App.PlatformAgentClientId='13131313-1313-4313-8313-131313131313'
+    $configuration.App.PlatformAgentObjectId='14141414-1414-4414-8414-141414141414'
+    $configuration.App.PlatformAgentSecretName='platform-agent-only'
+    $configuration.App.PlatformAnalyticsReaderGroupId='15151515-1515-4515-8515-151515151515'
+    $configuration.App.PlatformAnalyticsReaderGroupName='platform-readers-only'
+}
+$schema=Get-Content -LiteralPath (Join-Path $script:RepositoryRoot "samples\$packageName\source-schema.json") -Raw | ConvertFrom-Json -AsHashtable
+$exampleCount=@(Get-Content -LiteralPath (Join-Path $script:RepositoryRoot "samples\$packageName\examples.json") -Raw | ConvertFrom-Json).Count
 $state=@{
     Writes=@(); Calls=@(); Sources=@(); Published=$false; Instructions=''; Examples=@(); Selected=@{}
     Agent=$null; ExtraSelection=$false; MissingColumn=$false; Unavailable=$false
     Collision=$false; FailWrite=$false; LongRunning=$true; Polls=0; BadContinuation=$false; ExtraColumn=$false
     PreviewRuntime=$false; PublishedPreviewRuntime=$false; MissingRuntime=$false; ResetRuntimeOnSettings=$false
+    ForeignMember=$false; ForeignRole=$false; MemberContinuation=$false; HeartbeatSaved=$false
 }
 $makeElement={
     param($path,$type,$name,$hasChildren)
@@ -41,6 +58,21 @@ $azMock={
 }
 $restMock={
     param($Uri,$Method='GET',$Headers,$ContentType,$Body,$ErrorAction,$ResponseHeadersVariable,$StatusCodeVariable,$MaximumRedirection,$TimeoutSec)
+    if ($Uri -like 'https://graph.microsoft.com/v1.0/*') {
+        if ($Method -ne 'GET') { throw 'Platform agent setup attempted an implicit identity/grant write.' }
+        if ($Uri -like '*/servicePrincipals/*') { return @{id=$configuration.App.PlatformAgentObjectId;appId=$configuration.App.PlatformAgentClientId} }
+        if ($Uri -like '*/members?*') { throw 'Graph v1.0 member listing omits service principals; use the documented expansion.' }
+        if ($Uri.Contains('$expand=members')) {
+            $group=@{id=$configuration.App.PlatformAnalyticsReaderGroupId;displayName=$configuration.App.PlatformAnalyticsReaderGroupName;securityEnabled=$true
+                members=@(
+                    @{id=$configuration.App.PlatformAgentObjectId}
+                    if ($state.ForeignMember) { @{id=[Guid]::NewGuid().ToString()} }
+                )}
+            if ($state.MemberContinuation) { $group['members@odata.nextLink']='https://graph.microsoft.com/v1.0/next' }
+            return $group
+        }
+        return @{id=$configuration.App.PlatformAnalyticsReaderGroupId;displayName=$configuration.App.PlatformAnalyticsReaderGroupName;securityEnabled=$true}
+    }
     $path=([uri]$Uri).AbsolutePath.Substring('/v1'.Length)
     $state.Calls+=,$path
     if ($Uri -notlike 'https://api.fabric.microsoft.com/v1/*') { throw 'Agent credentials left the canonical Fabric API.' }
@@ -104,10 +136,24 @@ $restMock={
     }
     switch -Wildcard ($path) {
         '/operations/*/result' { return $state.Agent }
-        '/operations/*' { $state.Polls++; return @{status=$(if ($state.Polls -lt 2) {'Running'} else {'Succeeded'})} }
+        '/operations/*' {
+            $state.Polls++
+            if ($state.Polls -eq 2) {
+                $checkpoint=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+                $pending=$checkpoint.Deployment[$journalKey]
+                $state.HeartbeatSaved=$pending.Status -ceq 'Running' -and $pending.PollCount -eq 1 -and [bool]$pending.LastCheckedAt
+            }
+            return @{status=$(if ($state.Polls -lt 2) {'Running'} else {'Succeeded'})}
+        }
         '/workspaces/*/items/*' { return @{type='SQLDatabase';displayName=$names.SqlDatabaseName} }
         '/workspaces/*/items' {
-            return @{value=@(if ($state.Collision) { @{displayName="$($names.BaseName)-metadata"} })}
+            return @{value=@(if ($state.Collision) { @{displayName=$(if ($platform) {"$($names.BaseName)-platform-metadata"} else {"$($names.BaseName)-metadata"})} })}
+        }
+        '*/roleAssignments' {
+            return @{value=@(
+                @{principal=@{id=$configuration.App.PlatformAgentObjectId;type='ServicePrincipal'};role='Contributor'}
+                if ($state.ForeignRole) { @{principal=@{id=[Guid]::NewGuid().ToString();type='Group'};role='Viewer'} }
+            )}
         }
         '*/elements' {
             $query=([uri]$Uri).Query
@@ -120,15 +166,15 @@ $restMock={
                     & $makeElement '/Schemas' 'Schemas' 'Schemas' $true
                     if ($state.ExtraSelection) { @{id='extra';type='Functions';displayName='Functions';hasSubElements=$false;isSelected=$true;state='Available'} }
                 }
-                '/Schemas' { & $makeElement '/Schemas/analytics' 'Schema' 'analytics' $true }
-                '/Schemas/analytics' { & $makeElement '/Schemas/analytics/Views' 'Views' 'Views' $true }
-                '/Schemas/analytics/Views' {
-                    foreach ($view in $schema.Keys) { & $makeElement "/Schemas/analytics/Views/$view" 'View' $view $true }
+                '/Schemas' { & $makeElement "/Schemas/$schemaName" 'Schema' $schemaName $true }
+                "/Schemas/$schemaName" { & $makeElement "/Schemas/$schemaName/Views" 'Views' 'Views' $true }
+                "/Schemas/$schemaName/Views" {
+                    foreach ($view in $schema.Keys) { & $makeElement "/Schemas/$schemaName/Views/$view" 'View' $view $true }
                 }
                 default {
                     $view=($root -split '/')[-1]
                     foreach ($column in $schema[$view]) {
-                        if (-not ($state.MissingColumn -and $column -eq 'UserId')) { & $makeElement "$root/$column" 'Column' $column $false }
+                        if (-not ($state.MissingColumn -and $column -eq $(if ($platform) {'SnapshotId'} else {'UserId'}))) { & $makeElement "$root/$column" 'Column' $column $false }
                     }
                     if ($state.ExtraColumn) { & $makeElement "$root/Unreviewed" 'Column' 'Unreviewed' $false }
                 }
@@ -159,29 +205,57 @@ $restMock={
 Set-Item Function:az $azMock
 Set-Item Function:Invoke-RestMethod $restMock
 Set-Item Function:Start-Sleep { param($Seconds) }
-$entry=Join-Path $PSScriptRoot 'Initialize-TenantAgent.ps1'
+$entry=Join-Path $PSScriptRoot $(if ($platform) { 'Initialize-PlatformAgent.ps1' } else { 'Initialize-TenantAgent.ps1' })
 function Assert-AgentRejected {
     param([hashtable]$Arguments,[string]$Pattern)
-    $rejected=$false
-    try { $null=& $entry -ConfigurationPath $file @Arguments 6>&1 } catch { $rejected=$_.Exception.Message -like $Pattern }
-    if (-not $rejected) { throw "Agent setup did not reject as expected: $Pattern" }
+    $rejected=$false; $failure='No error'
+    try { $null=& $entry -ConfigurationPath $file @Arguments 6>&1 } catch { $failure=$_.Exception.Message; $rejected=$failure -like $Pattern }
+    if (-not $rejected) { throw "Agent setup did not reject as expected: $Pattern. Actual: $failure" }
 }
 try {
+    $dormantParent=@{type='Table';isSelected=$false;selectionState='None'}
+    $dormantTree=@(
+        [pscustomobject]@{Path='/Schemas/app/Tables/Private';Element=$dormantParent}
+        [pscustomobject]@{Path='/Schemas/app/Tables/Private/Id';Element=@{type='Column';isSelected=$true}}
+    )
+    Assert-AgentSelection $dormantTree @{} -SchemaName $schemaName
+    foreach ($selection in @('Partial','Selected',$null)) {
+        $dormantParent.selectionState=$selection
+        $rejected=$false
+        try { Assert-AgentSelection $dormantTree @{} -SchemaName $schemaName }
+        catch { $rejected=$_.Exception.Message -like 'Agent contains an unexpected selected object*' }
+        if (-not $rejected) { throw 'Selected SQL leaves without an explicitly deselected parent were accepted.' }
+    }
+    $dormantParent.selectionState='None'
+    $dormantParent.type='Function'
+    $dormantTree[1].Element.type='FunctionParameter'
+    Assert-AgentSelection $dormantTree @{} -SchemaName $schemaName
+    $dormantTree[1].Element.type='FunctionReturnValue'
+    Assert-AgentSelection $dormantTree @{} -SchemaName $schemaName
     Save-SafeConfiguration $file $configuration
     Assert-AgentRejected @{} '*-IsolationVerified*'
+    if ($platform) {
+        $state.ForeignMember=$true
+        Assert-AgentRejected @{IsolationVerified=$true} 'Platform analytics reader group must contain only*'
+        $state.ForeignMember=$false; $state.MemberContinuation=$true
+        Assert-AgentRejected @{VerifyOnly=$true} 'Platform analytics reader group must contain only*'
+        $state.MemberContinuation=$false; $state.ForeignRole=$true
+        Assert-AgentRejected @{VerifyOnly=$true} 'Protected platform agent workspace requires*'
+        $state.ForeignRole=$false
+    }
     $state.Collision=$true
     Assert-AgentRejected @{IsolationVerified=$true} 'An unpinned matching agent*'
     if ($state.Writes.Count) { throw 'Agent setup wrote resources before approval/collision checks.' }
     $state.Collision=$false
     Assert-AgentRejected @{IsolationVerified=$true} 'Shared agent staging must use the Preview runtime*'
     $saved=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
-    if (-not $saved.App.TenantDataAgentId -or $state.Sources.Count -or $state.Published) {
+    if (-not $saved.App[$agentKey] -or $state.Sources.Count -or $state.Published) {
         throw 'A new standard-runtime agent was not pinned and stopped before source configuration/publication.'
     }
     $state.PreviewRuntime=$true
     $null=& $entry -ConfigurationPath $file -IsolationVerified 6>&1
     $saved=Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
-    if (-not $saved.App.TenantDataAgentId -or $saved.Deployment.ContainsKey('PendingTenantAgentOperation') -or $state.Polls -ne 2) {
+    if (-not $saved.App[$agentKey] -or $saved.Deployment.ContainsKey($journalKey) -or $state.Polls -ne 2 -or -not $state.HeartbeatSaved) {
         throw 'Agent creation did not poll the canonical operation and persist the resolved agent pin.'
     }
     if ($state.Calls -contains '/do-not-follow' -or $state.Published) { throw 'Staging followed Location or implicitly published.' }
@@ -189,13 +263,19 @@ try {
     Assert-AgentRejected @{VerifyOnly=$true} 'Shared agent published must use the Preview runtime*'
     if ($state.Writes.Count -ne $writes) { throw 'Agent VerifyOnly performed a write.' }
     $null=& $entry -ConfigurationPath $file -IsolationVerified -Publish 6>&1
-    if (-not $state.Published -or $state.Examples.Count -ne 6) { throw 'Explicit agent publication omitted guidance/examples.' }
+    if (-not $state.Published -or $state.Examples.Count -ne $exampleCount) { throw 'Explicit agent publication omitted guidance/examples.' }
     if (@($state.Writes | Where-Object Path -Like '*/dataAgents').Count -ne 1 -or
         @($state.Writes | Where-Object Path -Like '*/staging/datasources').Count -ne 1) { throw 'Agent rerun duplicated the item/source.' }
     $writes=$state.Writes.Count
     $hash=(Get-FileHash -LiteralPath $file).Hash
     $null=& $entry -ConfigurationPath $file -VerifyOnly 6>&1
     if ($state.Writes.Count -ne $writes -or (Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw 'Published verification wrote state.' }
+    $instructions=$state.Instructions
+    $state.Instructions=$instructions.Replace("`r`n","`n").Replace("`n","`r`n")+"`r`n"
+    $state.Sources[0].instructions=$state.Instructions
+    $null=& $entry -ConfigurationPath $file -VerifyOnly 6>&1
+    $state.Instructions=$instructions
+    $state.Sources[0].instructions=$instructions
     $state.PublishedPreviewRuntime=$false
     Assert-AgentRejected @{VerifyOnly=$true} 'Shared agent published must use the Preview runtime*'
     $state.PublishedPreviewRuntime=$true
@@ -247,7 +327,7 @@ try {
     Assert-AgentRejected @{IsolationVerified=$true} 'Agent write outcome is uncertain*'
     $state.FailWrite=$false
     $writes=$state.Writes.Count
-    Assert-AgentRejected @{IsolationVerified=$true;Publish=$true} 'Reconcile PendingTenantAgentOperation*'
+    Assert-AgentRejected @{IsolationVerified=$true;Publish=$true} "Reconcile $journalKey*"
     if ($state.Writes.Count -ne $writes) { throw 'An uncertain agent write was automatically replayed.' }
     Write-Output 'Shared-agent mocked Preview runtime gates, staging/publication, logical SQLDatabase binding, source allowlist, no-write verification, LRO, collision and uncertain-write checks passed.'
 } finally {

@@ -10,6 +10,8 @@ coverage/
 *.pem
 *.log
 *.tsbuildinfo
+__pycache__/
+*.pyc
 .azure/
 .local/
 configuration.local.json

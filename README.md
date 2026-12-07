@@ -35,7 +35,12 @@ The application supports:
 - Opt-in [tenant metadata chat](docs/tenant-data-agent.md) on Tenant admin Insights:
   a published Fabric Data Agent answers metadata, usage and effective-access
   questions through backend MCP calls as the tenant principal. Requires explicit
-  agent publication/configuration; no platform-only or report-business-data chat.
+  agent publication/configuration; platform status alone grants no tenant chat
+  access, and report business data is out of scope.
+- Opt-in [platform metadata chat](docs/platform-data-agent.md) on Platform admin
+  Insights: the same drawer with a separate agent/service principal and
+  aggregate-only tenant inventory, usage, failures and render performance.
+  No user/report details, report business data or administrative actions.
 - Optional [sample-data package](docs/development.md#synthetic-demonstration-data),
   selectable during new-tenant provisioning: fictional users, permissions and
   90 days of synthetic report usage history aligned to
@@ -64,6 +69,10 @@ records, initial-render history, encrypted sessions and provisioning state, not 
 data. Production credentials live in Key Vault behind an enforced Network
 Security Perimeter (NSP). Tenant report workspaces use separate customer capacity;
 multiple tenant workspaces may share that compute without sharing permissions.
+Optional metadata chat uses two isolated Fabric data agents on management
+capacity: a shared tenant agent authenticated as each tenant's principal, and
+a dedicated-principal platform agent restricted to fleet aggregates. Both are
+called only by the backend and query secured mirrored management SQL views.
 
 See the [resource layout](docs/architecture-deployment.svg),
 [editable diagrams](docs/architecture.drawio), and
@@ -167,7 +176,22 @@ approved local networking/RBAC; a role assignment does not bypass network rules.
 
 ## Deploy to Azure
 
-This section provisions a new environment or explicitly updates infrastructure.
+For a new environment with **both tenant and platform metadata chat**, use the
+validated [phased setup](docs/phased-setup.md). `Setup.ps1 -Phase Prepare` automates the
+resource setup, then pauses with exact database/group links and **Read only**
+sharing instructions. `-Phase Resume` verifies real permissions and principals,
+finishes separately approved agent publications and enables chat only after
+live answers match SQL and the serving process loads both agent pins. Progress is
+saved outside the checkout; a terminal can be closed at the permissions checkpoint.
+This flow additionally uses Azure CLI's Python/SSH support for fixed Azure-side
+initialization and checks, without exporting credentials.
+See the [completion criteria and validation boundary](docs/phased-setup.md#completion-and-validation-boundary);
+app health or published agents alone do not mean full setup is complete.
+
+### Baseline application deployment and infrastructure changes
+
+The `Deploy.ps1` workflow below provisions the baseline application without
+commissioning new metadata agents, or explicitly updates infrastructure.
 For a routine code update to an existing app, use the
 [application-only ZIP runbook](docs/operations.md#application-only-zip-update)
 instead. It preserves existing cloud settings/grants and checks required SQL
@@ -279,7 +303,9 @@ $origin = 'https://<returned-app-hostname>'
 
 Expect `live`, `ready`, and `True`. Readiness checks the migrated SQL schema and
 both required Key Vault credentials under the runtime identity. It does not
-prove that a customer report can be embedded.
+prove that a customer report can be embedded or that chat answers are correct.
+For phased setup, also require `Setup.ps1 -Phase Status` to report `Complete`;
+see the [phased completion checks](docs/phased-setup.md#completion-and-validation-boundary).
 
 ### Reruns, failures, and costs
 
@@ -521,7 +547,9 @@ No repository license has been selected.
 Initial render history requires migration 4; request-attempt tracking and
 platform insights require migration 5. Tenant analytics principal mapping
 requires migration 6; tenant metadata chat requires migration 7 and updated
-analytics endpoint security. Check the current migrations before publishing incompatible
+analytics endpoint security. Platform metadata chat requires migration 8, its
+separate identity/workspace, aggregate views and tenant/platform SQL denials.
+Check the current migrations before publishing incompatible
 code; application-only ZIP deployment does not migrate SQL.
 See the [explicit migration procedure](docs/operations.md#explicit-database-migration).
 Tracking is best-effort and durations are client-reported, not billing-grade.
@@ -532,6 +560,11 @@ Tenant details additionally require the configured SQL analytics endpoint and
 updated curated views (`--setup-analytics`): queries use the tenant principal and
 database RLS with no shared-identity fallback. Mirrored data can lag. Platform
 aggregates continue using transactional SQL.
+
+The phased setup path has passed live Azure/Fabric commissioning; this does not
+replace authenticated browser acceptance tests. Power BI preload/bootstrap has
+unit, type and build coverage, but its authorized-browser behavior and performance
+remain unverified. See [embedding warmup validation](docs/development.md#power-bi-embedding-warmup).
 
 General-purpose portal PBIX/model upload (apart from the fixed bundled
 sample), effective-identity RLS, paginated/composite models,

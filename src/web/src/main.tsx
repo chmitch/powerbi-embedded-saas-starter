@@ -10,6 +10,7 @@ import { Reports, type ReportsHandle } from "./reports";
 import { Icon } from "./icons";
 import { InsightsPage } from "./insights";
 import { FirstRunAnalyticsNotice } from "./first-run";
+import { resetPowerBIWarmup, schedulePowerBIWarmup } from "./powerbi-runtime";
 import "./style.css";
 
 function PermissionPicker({ value, onChange }: { value: number; onChange: (value: number) => void }) {
@@ -33,6 +34,11 @@ function App() {
     const data = await api<Session>("/api/session"); setCsrf(data.csrf); setSession(data);
   };
   useEffect(() => { void refresh().catch(e => setError(String(e.message))); }, []);
+  useEffect(() => {
+    if (!session?.user?.TenantId) return;
+    schedulePowerBIWarmup();
+    return resetPowerBIWarmup;
+  }, [session?.user?.Id, session?.user?.TenantId]);
   async function changeTab(next: string) {
     if (activeTab === "reports" && reports.current && !await reports.current.canLeave()) return;
     setTab(next);

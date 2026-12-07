@@ -42,11 +42,20 @@ if (Test-Path -LiteralPath $ConfigurationPath) {
     if ($previous.Deployment['PendingTenantAgentOperation']) {
         throw 'Reconcile PendingTenantAgentOperation before deployment; uncertain agent operations must not be discarded or replayed.'
     }
+    if ($previous.Deployment['PendingPlatformAgentOperation']) {
+        throw 'Reconcile PendingPlatformAgentOperation before deployment; uncertain agent operations must not be discarded or replayed.'
+    }
+    if ($previous.Deployment['PendingChatSetupOperation']) {
+        throw 'Reconcile PendingChatSetupOperation before deployment; uncertain setup operations must not be discarded or replayed.'
+    }
     if ($previous.App['LocalSecretsPath']) {
         throw 'Deployment cannot convert a local secret-file environment. Use a separate production namespace/configuration or explicitly migrate every existing tenant credential first.'
     }
     if ($previous.App['TenantDataAgentId']) {
         & "$PSScriptRoot\Initialize-TenantAgent.ps1" -ConfigurationPath $ConfigurationPath -VerifyOnly -Confirm:$false
+    }
+    if ($previous.App['PlatformDataAgentId']) {
+        & "$PSScriptRoot\Initialize-PlatformAgent.ps1" -ConfigurationPath $ConfigurationPath -VerifyOnly -Confirm:$false
     }
 }
 Push-Location $script:RepositoryRoot
@@ -219,6 +228,9 @@ try {
     Write-Host "Deployed and healthy: $origin"
     Write-Host 'No customer workspace was adopted. Complete bootstrap in the browser, then onboard tenants.'
     Write-Host 'Fabric service-principal tenant settings and user consent must allow the intended identities before actual embedding.'
+    if ($appConfig['PlatformDataAgentId']) {
+        Write-Host 'Separate platform agent publication, Preview runtime and workspace/group membership were verified, not modified. Verify real dedicated-principal SQL denials and aggregate answers; HTTP health is not agent execution.'
+    }
     if ($appConfig['TenantDataAgentId']) {
         Write-Host 'Shared agent publication and Preview runtime were verified, not modified. Validate live answers as each tenant principal; HTTP health does not test agent execution.'
     } elseif ($appConfig['AgentWorkspaceId']) {

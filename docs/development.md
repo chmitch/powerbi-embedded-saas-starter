@@ -27,6 +27,7 @@ Azure deployment.
 | SQL and usage charts | Architecture: persistence, report render history and administrator insights |
 | Setup/sample/capacity workflows | Architecture: provisioning/capacity sections; administration guide |
 | Connected local setup | README: connected local development and configuration |
+| New Azure environment with both chats | Phased setup: permissions pause, completion gates and recovery |
 | Existing Azure deployment | Operations: application-only update and migration |
 
 Copilot CLI reads `.github\copilot-instructions.md` as custom instructions;
@@ -51,11 +52,28 @@ configured linter, or CI workflow.
 | `samples\Store Sales.pbix` | Fixed backend-only sample for setup/tenant-admin import |
 | `samples\demo` | Six verified Microsoft PBIX files and license for the optional sample-data package |
 | `samples\tenant-metadata-agent` | Reviewed shared-agent instructions, SQL examples and exact source view/column allowlist |
+| `samples\platform-metadata-agent` | Separate platform aggregate-only source contract, instructions and SQL examples |
 | `docs` | Developer/operator/admin guides, generated diagrams and icon attribution |
 
 The [architecture component map](../ARCHITECTURE.md#code-and-component-map)
 identifies canonical modules. Do not create duplicate authorization, provisioning,
 or telemetry implementations in the frontend.
+
+`Setup.ps1` and `ChatSetup.ps1` coordinate fresh Azure setup with a durable
+permissions pause; `Invoke-ChatSetupJob.py` runs fixed checks through Azure CLI's
+owned SSH tunnel without exporting production credentials. It uses Azure CLI's
+Python/paramiko installation, not an application Python dependency.
+Focused setup tests are `Test-ChatSetup.ps1` and `Test-ChatSetupJob.py`;
+all Azure calls are mocked. Use the Azure CLI interpreter selected by setup,
+not an unrelated Python installation:
+
+```powershell
+.\scripts\Test-ChatSetup.ps1
+& '<Azure CLI Python path>' -B .\scripts\Test-ChatSetupJob.py
+```
+
+The Python suite is separate from `Test-Scripts.ps1`. Keep generated Python
+bytecode out of Git; `-B` avoids creating it during validation.
 
 ## Local development
 
@@ -94,6 +112,29 @@ Set the external config before direct npm startup/migration commands. Clear stal
 Local HTTP must remain loopback-bound. Stop the foreground server with `Ctrl+C`;
 do not terminate other processes by executable name in a shared environment.
 
+### Power BI embedding warmup
+
+The browser schedules one token-free `preload()` per authorized tenant-user
+session. Opening content cancels pending preload work rather than waiting for it.
+Existing reports with a recognized public-cloud report URL bootstrap their actual
+container while backend authorization runs, then embed on the same SDK service
+and element. Missing/unsupported URLs and new-report creation use ordinary
+embedding; bootstrap failures fall back without retrying authorization.
+
+Warmup does not generate tokens, resume capacity or record report renders.
+Report URLs and permissions still come from the backend. Cleanup removes preload
+frames and resets report containers on session closure; token renewal does not
+bootstrap again. Set `VITE_POWERBI_WARMUP=false` when building the frontend to
+disable both optimizations for comparison or rollback.
+
+See Microsoft's [performance guidance](https://learn.microsoft.com/en-us/power-bi/developer/embedded/embedded-performance-best-practices)
+and [bootstrap limitations](https://learn.microsoft.com/en-us/javascript/api/overview/powerbi/bootstrap-better-performance).
+Compare cold/warm cache and first `loaded`/`rendered` timings in a real browser;
+SDK warmup events must not count as completed report renders.
+Unit/type/build checks cover this implementation, but authorized-browser
+preload/bootstrap behavior and performance have not yet been validated.
+Successful phased deployment or backend chat checks do not satisfy that test.
+
 ## Validation by change
 
 Use the smallest existing test selection covering the changed behavior. The root
@@ -112,9 +153,11 @@ node --import tsx --test .\src\server\test\authorization.test.ts .\src\server\te
 | Report lifecycle helpers | `embedding-contract`, types/build, real-browser checks for SDK behavior |
 | Request/render tracking or insight charts | `report-requests`, `report-renders`, `insights`, `tenant-analytics`, `analytics-security`, types/build |
 | Tenant metadata chat | `agent-access`, `fabric-agent`, `tenant-agent`, `agent-http`, `analytics-security`, types/build and browser chat flows |
+| Platform metadata chat | `platform-agent`, `platform-analytics`, `agent-http`, tenant chat/analytics regressions, types/build, mocked tenant/platform agent scripts and browser drawer flows |
 | Provisioning/sample imports | `provisioning`, `sample`, `tenant-sample-http`, `setup-http` |
 | Capacity/policy/repair | `capacity-management`, `capacity-http`, `capacity-policy`, `capacity-recovery`, `tenant-remediation` |
 | Script/config/network/package behavior | `scripts\Test-Scripts.ps1`; application tests if contracts also change |
+| Phased setup, answer normalization or Azure-console checks | `Test-ChatSetup.ps1`, Azure CLI Python `-B scripts\Test-ChatSetupJob.py`; live commissioning is a separate approved operation |
 | Documentation only | Local link/anchor checks; parse changed command examples without executing cloud writes |
 
 Test names above are files under `src\server\test` with `.test.ts` suffix.
@@ -401,6 +444,7 @@ do not copy/delete them manually. Never commit `node_modules` or `dist`.
 | --- | --- |
 | Backend identity/auth | `@azure/identity`, `@azure/keyvault-secrets`, `@azure/msal-node` |
 | Backend HTTP/validation/SQL | `express`, `express-session`, `helmet`, `zod`, `mssql` |
+| Backend Fabric data-agent transport | `@modelcontextprotocol/sdk` |
 | Frontend | `react`, `react-dom`, `powerbi-client` |
 | Tooling/testing | `typescript`, `tsx`, `vite`, `powerbi-models`, relevant `@types/*` |
 

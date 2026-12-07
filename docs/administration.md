@@ -398,7 +398,19 @@ Chats expire after eight hours; subsequent activity purges expired records.
 Closing the panel with its close button, Escape or the backdrop keeps the draft
 and conversation, including pending answers. Leaving Insights starts a new chat.
 Do not enter secrets. Failed requests are not
-automatically replayed. Platform administration alone grants no chat access.
+automatically replayed. Platform administration alone grants no **tenant** chat access.
+
+The same drawer is available in **Platform admin > Insights** after separate
+[platform agent setup](platform-data-agent.md). Ask about tenant fleet metadata,
+tenant-level usage/failures or aggregate render performance. A dedicated service
+principal queries aggregate-only views; platform administrators do not need
+personal Fabric agent access. No user/report identities, memberships, report
+business data, live capacity status or administrative actions are available.
+Dates use daily UTC buckets (today can be partial), up to 366 inclusive dates;
+last week means seven inclusive dates, unlike tenant chat's exact rolling window.
+The returned label is **Aggregate metadata snapshot**. Put dates in the question;
+the chart filter is independent. Clearing, eight-hour expiry, draft preservation
+and uncertain-request behavior match tenant chat, with isolated histories.
 
 Migration 5 adds `app.ReportRequests`. Initial requests for known reports are
 recorded before embed authorization, including failed requests. The request

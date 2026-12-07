@@ -223,7 +223,7 @@ export class DemoSamplePackage {
 
   async provision(tenantId: string, assets: Map<string, Uint8Array>, progress: (message: string) => Promise<void>) {
     const tenant = await this.repo.tenant(tenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.WorkspaceId, 409, "DemoTenantNotReady", "Use an existing tenant workspace.");
     const [completed] = await this.repo.db.read<{ Value: string }>("SELECT Value FROM app.Settings WHERE Name=@name",
       { name: demoSamplesBoundName(tenant.Id) });
@@ -244,7 +244,7 @@ export class DemoSamplePackage {
   async apply(tenantId: string, assets: Map<string, Uint8Array>, grantAdmins: boolean, resumeCapacity = false,
     progress?: (message: string) => Promise<void>) {
     const tenant = await this.repo.tenant(tenantId);
-    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId);
+    assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.WorkspaceId, 409, "DemoTenantNotReady", "Use an existing tenant workspace.");
     for (const sample of demoSampleCatalog) {
       const asset = assets.get(`${sample.title}.pbix`);
