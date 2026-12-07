@@ -2,6 +2,7 @@
   "name": "powerbi-embedded-saas-starter",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "workspaces": ["src/server", "src/web"],
   "engines": { "node": ">=22" },
   "scripts": {

@@ -550,7 +550,15 @@ workflow. The development guide explains focused tests and browser verification.
 Keep workspace manifests/root lockfile together; do not commit modules, compiled
 assets, real configuration, credentials or cloud logs. See
 [dependency and generated-asset guidance](docs/development.md#dependencies-and-generated-assets).
-No repository license has been selected.
+
+## License
+
+This project's original code and documentation are licensed under the
+[MIT License](LICENSE).
+
+Third-party assets retain their existing terms, including the Microsoft sample
+reports in `samples\demo` ([license](samples/demo/LICENSE)) and the Azure
+architecture icons ([notice and usage guidance](docs/icons/NOTICE.md)).
 
 ## Known limitations
 
