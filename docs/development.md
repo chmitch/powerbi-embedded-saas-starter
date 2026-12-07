@@ -53,6 +53,7 @@ configured linter, or CI workflow.
 | `samples\demo` | Six verified Microsoft PBIX files and license for the optional sample-data package |
 | `samples\tenant-metadata-agent` | Reviewed shared-agent instructions, SQL examples and exact source view/column allowlist |
 | `samples\platform-metadata-agent` | Separate platform aggregate-only source contract, instructions and SQL examples |
+| `src\server\src\demo-usage.ts`, `src\web\src\demo-usage.tsx` | Confirmed platform-only extension of manifest-owned synthetic history |
 | `docs` | Developer/operator/admin guides, generated diagrams and icon attribution |
 
 The [architecture component map](../ARCHITECTURE.md#code-and-component-map)
@@ -154,7 +155,7 @@ node --import tsx --test .\src\server\test\authorization.test.ts .\src\server\te
 | Request/render tracking or insight charts | `report-requests`, `report-renders`, `insights`, `tenant-analytics`, `analytics-security`, types/build |
 | Tenant metadata chat | `agent-access`, `fabric-agent`, `tenant-agent`, `agent-http`, `analytics-security`, types/build and browser chat flows |
 | Platform metadata chat | `platform-agent`, `platform-analytics`, `agent-http`, tenant chat/analytics regressions, types/build, mocked tenant/platform agent scripts and browser drawer flows |
-| Provisioning/sample imports | `provisioning`, `sample`, `tenant-sample-http`, `setup-http` |
+| Provisioning/sample imports and demo usage extension | `provisioning`, `sample`, `tenant-sample-http`, `demo-data`, `demo-samples`, `demo-usage`, `setup-http` |
 | Capacity/policy/repair | `capacity-management`, `capacity-http`, `capacity-policy`, `capacity-recovery`, `tenant-remediation` |
 | Script/config/network/package behavior | `scripts\Test-Scripts.ps1`; application tests if contracts also change |
 | Phased setup, answer normalization or Azure-console checks | `Test-ChatSetup.ps1`, Azure CLI Python `-B scripts\Test-ChatSetupJob.py`; live commissioning is a separate approved operation |
@@ -182,6 +183,13 @@ tenants can still use the explicitly approved operator CLI workflow below.
 | `src\server\src\demo-data.ts` | Seed/preview/remove the metadata-only fictional users, reports, permissions and usage |
 | `samples\demo` | Repository-local copies of the six pinned Microsoft PBIX files and their MIT license |
 | `src\server\src\demo-samples.ts` | Import the verified local files, convert the existing synthetic seed and optionally grant admin view access |
+| `src\server\src\demo-usage.ts` | Append confirmed synthetic request/render history through the current UTC day without reseeding |
+
+For ongoing demonstrations, platform administrators can
+[extend existing synthetic usage through today](administration.md#keep-demonstration-usage-current)
+from Tenant Details. This is separate from installing/importing the package:
+application deployment, startup and background jobs never run the extension.
+Convert a metadata-only seed to real samples first if that conversion is needed.
 
 Guided setup preflights all six local hashes/license before tenant/resource
 creation, waits for runtime readiness, seeds metadata and synthetic usage, then
@@ -248,6 +256,12 @@ records, missing manifests with colliding IDs or dependent real records require
 review rather than automatic repair/deletion. Operations are transactional
 across the selected tenants and audited. Run `demo-data.test.ts` for generator
 and lifecycle checks.
+
+These retry/removal guarantees apply only before history extension or sample
+conversion. Once `DemoUsage:v1:<tenant-id>` exists, the original seed's
+`--preview`, `--apply` and `--remove`, and sample reconversion, reject the tenant.
+Do not delete manifests or lifecycle markers to force a retry or cleanup; those
+commands cannot safely remove the appended history.
 
 The analytics mirror can lag after seeding. Workspace synchronization preserves
 only the exact demo report/application and external IDs, bound to a valid manifest
@@ -340,6 +354,32 @@ Real-browser validation must cover the actual SDK/UI contract when mocks cannot.
 Use explicit authorization and the operations guide for production checks.
 
 ## High-risk implementation details
+
+### Synthetic usage extension
+
+`DemoUsage` exposes platform-only GET/POST at
+`/api/admin/tenants/:id/demo/usage`. POST requires CSRF and exact
+`{confirmWorkspaceId,confirmThroughDate,confirmDemoData:true}`; dates are the
+server's current UTC date, not arbitrary client history ranges.
+GET returns `{available,workspaceId,latestDay,today}`; POST returns
+`{changed,from,through,days,requests,renders}`. A current history returns
+`changed:false` with zero additions. A stale UTC-date confirmation is rejected;
+refresh status instead of replaying an uncertain POST automatically.
+The original `DemoData:v1` manifest and, for real samples, all six ownership
+journals define eligible identities/bindings. A name prefix is not ownership.
+Only deterministic fictional user IDs contribute to the last observed day;
+real users' recent activity must not suppress a demo backfill.
+
+The transaction rechecks the platform identity, protected workspace, active
+setup, users, report/model bindings and current inherited permissions. The
+generator reuses prior same-weekday demo patterns, skips future events and
+preserves request/render links with tenant/date-namespaced IDs. The same
+transaction saves history, a `DemoUsage:v1` lifecycle marker and an actor-bound
+audit record. It never writes original history, users, content or grants.
+The original metadata seeder/remover and package converter reject extended
+histories rather than orphaning rows or reimporting samples.
+There is no schema migration, Fabric write, background schedule or automatic
+customer-capacity resume. Mirrored tenant insight/chat data can still lag.
 
 ### Tenant metadata agent
 

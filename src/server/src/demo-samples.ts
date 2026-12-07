@@ -11,7 +11,7 @@ import { Database } from "./db.js";
 import type { ContentItem, Grant, NavigationNode, Tenant, User } from "./domain.js";
 import { assertNotManagementResource, effectivePermissions, Permission, sameId } from "./domain.js";
 import { AppError, requireCondition } from "./errors.js";
-import { assertDemoDataUnchanged, buildDemoData, demoFields, demoId, demoMarkerName, demoSource, manageDemoData, type DemoData } from "./demo-data.js";
+import { assertDemoDataUnchanged, buildDemoData, demoFields, demoId, demoMarkerName, demoSource, demoUsageMarkerName, manageDemoData, type DemoData } from "./demo-data.js";
 
 export const demoSampleRevision = "bcc573acd49faeea262c1398e80a34e72d0f4679";
 export const demoSampleCatalog = [
@@ -246,6 +246,9 @@ export class DemoSamplePackage {
     const tenant = await this.repo.tenant(tenantId);
     assertNotManagementResource(tenant.WorkspaceId, this.azure.config.ManagementWorkspaceId, this.azure.config.AgentWorkspaceId, this.azure.config.PlatformAgentWorkspaceId);
     requireCondition(tenant.WorkspaceId, 409, "DemoTenantNotReady", "Use an existing tenant workspace.");
+    const [extended] = await this.repo.db.read("SELECT Value FROM app.Settings WHERE Name=@name", { name: demoUsageMarkerName(tenantId) });
+    requireCondition(!extended, 409, "DemoUsageManaged",
+      "Synthetic usage was extended. Do not reconvert or replay the sample package over that history.");
     for (const sample of demoSampleCatalog) {
       const asset = assets.get(`${sample.title}.pbix`);
       requireCondition(asset, 409, "DemoSampleMissing", "Provide every bundled sample file before starting workspace writes.");

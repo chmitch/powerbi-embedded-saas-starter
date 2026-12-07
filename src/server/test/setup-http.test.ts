@@ -8,6 +8,7 @@ import { AuthService } from "../src/auth.js";
 import { Repository } from "../src/repository.js";
 import { Database } from "../src/db.js";
 import { TenantProvisioner } from "../src/provisioning.js";
+import { DemoUsage } from "../src/demo-usage.js";
 import type { User } from "../src/domain.js";
 
 it("authorizes guided setup, settings, progress and retries on the backend and validates the complete setup request", async context => {
@@ -17,6 +18,7 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
   const operation = { id: operationId, tenantId, status: "Running", steps: [], error: null, canRetry: false, recoveryRequired: false };
   const starts: unknown[][] = [];
   const demoStarts: unknown[][] = [];
+  const usageExtensions: unknown[][] = [];
   let settingsReads = 0, progressReads = 0, retries = 0;
   let activeSetup = false;
   context.mock.method(AuthService.prototype, "callback", async req => {
@@ -31,6 +33,9 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
   context.mock.method(TenantProvisioner.prototype, "operation", async () => { progressReads++; return operation; });
   context.mock.method(TenantProvisioner.prototype, "view", value => value);
   context.mock.method(TenantProvisioner.prototype, "retry", async () => { retries++; return operation; });
+  context.mock.method(DemoUsage.prototype, "status", async () => ({ available: true, workspaceId: tenantId, latestDay: "2026-12-01", today: "2026-12-07" }));
+  context.mock.method(DemoUsage.prototype, "extend", async (...args) => { usageExtensions.push(args);
+    return { changed: true, from: "2026-12-02", through: "2026-12-07", days: 6, requests: 200, renders: 180 }; });
   const { app, db } = await createApp({ ...config, DirectoryTenantId: "", WebClientId: "", SqlServer: "",
     SqlDatabase: "", BootstrapObjectId: "", KeyVaultUri: "", LocalSecretsPath: "" });
   const server = app.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -70,7 +75,19 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
     assert.equal((await request(demoRoute, "POST", demoInput)).status, 202);
     assert.equal(demoStarts.length, 1); assert.equal(demoStarts[0]![0], tenantId);
     assert.equal(demoStarts[0]![2], "backend-only-token"); assert.equal(demoStarts[0]![4], tenantId);
+    const usageRoute = `${demoRoute}/usage`;
+    const usageInput = { confirmWorkspaceId: tenantId, confirmThroughDate: "2026-12-07", confirmDemoData: true };
+    assert.equal((await request(usageRoute)).status, 200);
+    assert.equal((await request(usageRoute, "POST", { ...usageInput, confirmDemoData: false })).status, 400);
+    assert.equal((await request(usageRoute, "POST", { ...usageInput, tenantId })).status, 400);
+    assert.equal((await request(usageRoute, "POST", { ...usageInput, confirmThroughDate: "not-a-date" })).status, 400);
+    assert.equal((await fetch(`${base}${usageRoute}`, { method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" }, body: JSON.stringify(usageInput) })).status, 403);
+    assert.equal((await request(usageRoute, "POST", usageInput)).status, 200);
+    assert.equal(usageExtensions.length, 1); assert.equal(usageExtensions[0]![0], tenantId);
+    assert.equal(usageExtensions[0]![2], tenantId); assert.equal(usageExtensions[0]![3], "2026-12-07");
     activeSetup = true;
+    assert.equal((await request(usageRoute, "POST", usageInput)).status, 409);
     for (const suffix of ["identity", "workspace", "access", "capacity", "readiness", "admins"])
       assert.equal((await request(`/api/admin/tenants/${tenantId}/${suffix}`, "POST", {})).status, 409);
     activeSetup = false;
@@ -83,6 +100,9 @@ it("authorizes guided setup, settings, progress and retries on the backend and v
     assert.equal((await request("/api/admin/tenants", "POST", { ...input, includeSample: false, includeDemoPackage: true })).status, 403);
     assert.equal((await request(`/api/admin/tenants/${tenantId}/setup`, "POST", input)).status, 403);
     assert.equal((await request(demoRoute, "POST", demoInput)).status, 403);
+    assert.equal((await request(usageRoute)).status, 403);
+    assert.equal((await request(usageRoute, "POST", usageInput)).status, 403);
+    assert.equal(usageExtensions.length, 1);
     assert.equal(demoStarts.length, 1);
     assert.equal(starts.length, 3); assert.equal(settingsReads, 1); assert.equal(progressReads, 1); assert.equal(retries, 1);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); }

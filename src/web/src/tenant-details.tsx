@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, type Capacity, type Check, type SetupOperation, type Tenant, type TenantSettings, type Workspace } from "./api";
 import { TenantRemediation } from "./tenant-remediation";
+import { DemoUsageExtension } from "./demo-usage";
 
 type Run = (action: () => Promise<unknown>, message?: string) => Promise<void>;
 const sizes = ["F2", "F4", "F8", "F16", "F32", "F64", "F128", "F256", "F512", "F1024", "F2048", "F4096", "F8192"];
@@ -206,6 +207,7 @@ export function TenantDetails({ version, run, busy, namespace, administrators, t
         {settings.demoPackage.operation && <button type="button" disabled={busy || loading}
           onClick={() => setOperation(settings.demoPackage!.operation)}>View demo package progress</button>}
       </div>}
+      {editing && settings && <DemoUsageExtension key={selected} tenantId={selected} version={version} disabled={disabled} />}
       {operation && <div className="setup-progress" aria-live="polite">
         <div className="section-title"><h3>{operation.kind === "demo" ?
           operation.status === "Succeeded" ? "Demo package installed" : operation.status === "Running" ? "Installing demo package" :

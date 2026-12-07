@@ -24,6 +24,7 @@ import { Insights } from "./insights.js";
 import { AnalyticsProvisioner, analyticsConfigured, TenantAnalytics } from "./analytics-security.js";
 import { agentQuestion, TenantAgent } from "./tenant-agent.js";
 import { PlatformAgent } from "./platform-agent.js";
+import { DemoUsage } from "./demo-usage.js";
 
 const uuid = z.uuid();
 const name = z.string().trim().min(1).max(200);
@@ -84,6 +85,7 @@ export async function createApp(config: AppConfig) {
   const insights = new Insights(db, new TenantAnalytics(repo, azure));
   const tenantAgent = new TenantAgent(repo, azure);
   const platformAgent = new PlatformAgent(repo, azure);
+  const demoUsage = new DemoUsage(repo, config);
   app.use(session({
     name: "pbi.sid", secret: sessionKey, resave: false, saveUninitialized: false,
     store: readyConfig ? new EncryptedSqlSessionStore(db, () => azure.secret(config.SessionSecretName)) : undefined,
@@ -342,6 +344,14 @@ export async function createApp(config: AppConfig) {
     const input = z.object({ requestId: uuid, confirmWorkspaceId: uuid, confirmDemoData: z.literal(true) }).strict().parse(req.body);
     res.status(202).json(await provisioner.addDemoPackage(idParam(req), getUser(req), await auth.operatorToken(req),
       input.requestId, input.confirmWorkspaceId));
+  }));
+  app.get("/api/admin/tenants/:id/demo/usage", wrap(async (req, res) => {
+    platform(req); res.json(await demoUsage.status(idParam(req), getUser(req)));
+  }));
+  app.post("/api/admin/tenants/:id/demo/usage", wrap(async (req, res) => {
+    platform(req);
+    const input = z.object({ confirmWorkspaceId: uuid, confirmThroughDate: z.iso.date(), confirmDemoData: z.literal(true) }).strict().parse(req.body);
+    res.json(await demoUsage.extend(idParam(req), getUser(req), input.confirmWorkspaceId, input.confirmThroughDate));
   }));
   app.get("/api/admin/operations/:id", wrap(async (req, res) => {
     platform(req); res.json(provisioner.view(await provisioner.operation(idParam(req))));

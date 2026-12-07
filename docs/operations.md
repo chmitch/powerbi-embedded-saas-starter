@@ -393,6 +393,7 @@ remain available; routine releases must still use the application-only procedure
 | Platform Preview agent, three views/22 columns, instructions/examples and runtime pin | Phased Resume with explicit `-PublishAgents`, or `Initialize-PlatformAgent.ps1` | Published definition/source verification and live SQL answer comparison before enabling |
 | Fabric SPN/embedding and AI/cross-geo tenant settings, consent and licensing | Fabric/Entra administrators | Not bypassed or assumed by scripts |
 | Customer workspaces, dedicated tenant principals, report/model publication and optional demo installation | Application's explicit tenant-provisioning/administration flows | Not seeded/adopted by environment deployment |
+| Extend an existing demo tenant's synthetic request/render history | [Confirmed platform-admin action](administration.md#keep-demonstration-usage-current) in Tenant Details | Separate per-tenant data-write confirmation; never run by deployment, startup or a background schedule |
 
 Baseline `Deploy.ps1` leaves chat disabled when no agent is pinned and never
 authors or publishes shared-agent changes as a side effect. `Setup.ps1`

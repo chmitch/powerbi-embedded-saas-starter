@@ -30,6 +30,7 @@ type Section = keyof typeof fields;
 export type DemoData = Record<Section, Row[]>;
 const sections = Object.keys(fields) as Section[];
 export const demoMarkerName = (tenantId: string) => `DemoData:v1:${tenantId.toLowerCase()}`;
+export const demoUsageMarkerName = (tenantId: string) => `DemoUsage:v1:${tenantId.toLowerCase()}`;
 const day = 86_400_000;
 
 export function demoId(tenantId: string, key: string) {
@@ -175,6 +176,9 @@ export async function manageDemoData(db: Pick<Database, "transaction">, tenantId
         FROM app.Tenants t JOIN app.Nodes n ON n.TenantId=t.Id AND n.ParentId IS NULL WHERE t.Id=@tenantId`, { tenantId });
       requireCondition(tenant?.WorkspaceId && tenant.RootId, 409, "DemoTenantNotReady", "The requested tenant needs an existing workspace and navigation root.");
       const name = demoMarkerName(tenantId);
+      const [extended] = await tx.query("SELECT Value FROM app.Settings WHERE Name=@name", { name: demoUsageMarkerName(tenantId) });
+      requireCondition(!extended, 409, "DemoUsageManaged",
+        "This tenant has extended synthetic usage. The original seeder must not reseed or remove its history.");
       const [bound] = await tx.query("SELECT Value FROM app.Settings WHERE Name=@name",
         { name: `DemoSamplesBound:v1:${tenantId.toLowerCase()}` });
       requireCondition(!bound, 409, "DemoSamplesManaged",

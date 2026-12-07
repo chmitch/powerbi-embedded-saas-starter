@@ -144,6 +144,7 @@ it("requires checksum-pinned sample bytes and protects converted packages from t
   const db = { transaction: async work => work({ query: async (text: string, params: Params) => {
     if (text.startsWith("EXEC sp_getapplock")) return [];
     if (text.startsWith("SELECT t.Id")) return [{ Id: tenantId, WorkspaceId: workspaceId, RootId: randomUUID() }];
+    if (String(params.name).startsWith("DemoUsage:")) return [];
     if (String(params.name).startsWith("DemoSamplesBound:")) return [{ Value: "{}" }];
     assert.fail("No data mutation is allowed after conversion");
   } }) } as Pick<Database, "transaction">;

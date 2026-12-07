@@ -167,6 +167,7 @@ procedures are described in the corresponding sections below.
 | Guided setup with SQL checkpoints/leases | `src\server\src\provisioning.ts` |
 | Fixed demo PBIX asset and tenant-scoped import | `src\server\src\sample.ts`, `fabric.ts`, `samples\Store Sales.pbix` |
 | Optional synthetic history and six-report sample package | `src\server\src\demo-data.ts`, `demo-samples.ts`, `samples\demo` |
+| Platform-confirmed extension of synthetic usage through today | `src\server\src\demo-usage.ts`; `src\web\src\demo-usage.tsx` |
 | In-process reconciliation and failure-driven recovery | `src\server\src\background.ts`, `capacity-recovery.ts` |
 | Scoped ARM inventory, capacity changes and billing opt-in | `src\server\src\capacity-management.ts`, `capacity-policy.ts` |
 | Initial request/render tracking and SQL insight queries | `src\server\src\report-requests.ts`, `report-renders.ts`, `insights.ts` |
@@ -695,6 +696,17 @@ runs only the demo importer. It never replays setup, grants the platform operato
 content access or changes tenant readiness on failure. Installed markers from
 CLI conversion are recognized too; repeated requests reopen the existing
 operation or report the package already installed.
+
+Separately, a platform administrator can
+[extend synthetic usage through today](docs/administration.md#keep-demonstration-usage-current).
+The backend derives the starting day only from manifest-owned fictional users'
+history, samples prior same-weekday patterns and rechecks current inherited
+permissions and sample bindings. A serialized SQL transaction appends linked
+requests/renders, an actor-bound audit and a lifecycle marker; it does not
+rewrite history or call Fabric. Tenant/date-scoped deterministic IDs and the
+last observed synthetic day make repeat runs safe. No startup or background
+refresh is installed; the lifecycle marker blocks unsafe reseeding/removal and
+sample reconversion.
 
 The tenant-admin **Add sample report** action uses tenant-scoped sample
 status/add/retry endpoints under `/api/tenants/:id/sample`. The backend requires

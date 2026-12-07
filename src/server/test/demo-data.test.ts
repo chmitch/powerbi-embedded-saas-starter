@@ -73,7 +73,7 @@ function database(marker?: string, restoredReports = 0) {
   const tx = { query: async (text: string, params: Params = {}) => {
     calls.push({ text, params });
     if (text.startsWith("SELECT t.Id")) return [{ Id: tenantId, WorkspaceId: workspaceId, RootId: rootId }];
-    if (text.startsWith("SELECT Value")) return String(params.name).startsWith("DemoSamplesBound:") ? [] : marker ? [{ Value: marker }] : [];
+    if (text.startsWith("SELECT Value")) return /^(DemoSamplesBound|DemoUsage):/.test(String(params.name)) ? [] : marker ? [{ Value: marker }] : [];
     if (text.includes("SELECT @@ROWCOUNT AS restored")) return [{ restored: restoredReports }];
     return [];
   } } as Executor;

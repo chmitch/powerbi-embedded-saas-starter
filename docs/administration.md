@@ -183,6 +183,47 @@ including packages installed during initial provisioning or by the operator CLI.
 Concurrent setup/sample work must finish first. No capacity is resumed by this
 action, and publication does not grant platform-only report access.
 
+### Keep demonstration usage current
+
+For a tenant with the full demo package or the operator-seeded metadata demo,
+open **Platform admin > Tenant Details > Refresh synthetic demo usage**.
+The panel shows the last observed synthetic-usage day and today's UTC date.
+Confirm the synthetic-data notice, then choose **Extend demo usage through today**.
+Tenants without seeded synthetic history, including those with only the single
+Store Sales sample, do not have this action.
+
+The action starts the day after the last synthetic day, not the last real user's
+visit. It copies the demo's historical weekday/weekend activity pattern onto
+new dates, using existing fictional users and their currently permitted demo
+reports. Requests, failures, unconfirmed attempts, render durations and linked
+renders remain synthetic. Unused demo reports and inactive users remain unused.
+Today is partial; no timestamps later than the confirmed action time are added.
+Already-observed days are not filled again, including a partial current day.
+Early in the UTC day, there may be no eligible activity to add yet.
+
+The result reports added requests, linked renders and UTC days. Refresh the
+relevant Insights view to see the new history in rolling **last X days** windows.
+Tenant Insights and metadata chat use mirrored data and can lag behind the
+transactional database. These counts include fabricated activity; they are not
+evidence of actual report use, Fabric consumption or billing.
+
+This is a platform-admin-only, confirmed metadata write. It does not import or
+republish reports, change users/permissions, rewrite real or existing usage,
+or resume customer capacity. Management SQL must be available; the application's
+separately approved foreground management-capacity recovery policy still applies.
+Concurrent runs serialize, insert history and audit in one transaction, and a
+repeat run is a no-op once history reaches today. On a timeout, refresh the
+displayed latest date before retrying; do not assume the write failed.
+
+Missing/changed demo identities, report bindings, protected workspaces or an
+active setup operation prevent extension rather than recreating resources.
+After extending history, the original metadata seed/preview/remove and sample
+conversion commands stop for operator review to avoid orphaning that added
+history. Install the real sample package before extending a metadata-only demo
+when conversion is desired. Cleanup requires separate ownership review and
+approval; there is no undo button for appended usage. No automatic refresh
+schedule is installed.
+
 ### Appointing and changing tenant administrators
 
 Platform administrators use Tenant Details for these appointments:

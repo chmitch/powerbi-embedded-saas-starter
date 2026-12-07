@@ -14,6 +14,9 @@ The application supports:
   install the full demo package into existing tenants, and create,
   assign, resize, pause, resume, or delete customer Fabric capacities. Bulk pause
   and resume target only capacities currently assigned to registered tenants.
+- Platform-only demo refresh: extend an opted-in tenant's synthetic usage from
+  the day after its last synthetic activity through today, without duplicating
+  history, changing real usage or starting customer compute.
 - Tenant administration: register existing Entra users, synchronize and publish
   content, add the bundled sample report, and manage shared navigation with
   inherited folder/report permissions. Existing tenant admins can appoint additional
@@ -223,8 +226,15 @@ To populate a new demonstration tenant, select **Sample data > Full demo package
 in **Add Tenant** after deployment. For an existing ready tenant, open **Tenant
 Details > Demo sample package**, confirm the installation, and select **Install
 full demo package**. This uses the existing workspace without rerunning setup.
-The
-[sample-data package runbook](docs/development.md#synthetic-demonstration-data)
+
+For an existing demo tenant, **Tenant Details > Refresh synthetic demo usage >
+Extend demo usage through today** fills subsequent UTC days using the demo's
+weekday/weekend pattern. It requires explicit confirmation, preserves real
+usage and never creates future events; today can be partial. See
+[keeping demonstration usage current](docs/administration.md#keep-demonstration-usage-current)
+for eligibility, repeat-run behavior and cleanup restrictions.
+
+The [sample-data package runbook](docs/development.md#synthetic-demonstration-data)
 documents the source/license, synthetic-history conversion, operator CLI and
 cleanup limits. The six PBIX files and license in `samples\demo` are included as
 private backend assets in the App Service ZIP; packaging does not install demo
